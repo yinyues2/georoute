@@ -1,6 +1,6 @@
 {
   "name": "georoute-extension",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "type": "module",
   "description": "Proxy-aware split-tunnel geolocation, timezone, and locale spoofing extension for Clash / Mihomo (derived from GeoSpoof, Apache-2.0)",
   "homepage": "https://github.com/yinyues2/georoute",

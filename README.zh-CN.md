@@ -31,8 +31,8 @@
 
 1. 打开本项目的 [**Releases 发布页**](https://github.com/yinyues2/georoute/releases)。
 2. 按你的浏览器下载对应的压缩包并**解压到一个固定文件夹**（后续不要删这个文件夹）：
-   - **Chrome / Edge / Brave / Arc：** 下载 `georoute-chromium-v2.3.0.zip`
-   - **Firefox：** 下载 `georoute-firefox-v2.3.0.zip`
+   - **Chrome / Edge / Brave / Arc：** 下载最新版 `georoute-chromium-v2.3.1.zip`
+   - **Firefox：** 下载最新版 `georoute-firefox-v2.3.1.zip`
 
 ### 第 2 步：安装到浏览器
 

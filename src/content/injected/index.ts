@@ -182,22 +182,14 @@ import { installTemporalOverrides } from "./temporal";
 installTemporalOverrides();
 
 // ── Frame context detection ──────────────────────────────────────────
-// Determine whether this script is running in a cross-origin frame.
-// If window.top.location is inaccessible (throws SecurityError), we are
-// inside a cross-origin iframe. Worker patching, iframe patching, and
-// DOM insertion wrapping must be skipped in that case — installing them
-// in a cross-origin context (e.g. Cloudflare Turnstile) causes those
-// third-party scripts to detect tampering and break.
-const isCrossOriginFrame = (() => {
-  if (window === window.top) return false; // top-level page
-  try {
-    // Will throw SecurityError if cross-origin
-    void window.top?.location.origin;
-    return false;
-  } catch {
-    return true;
-  }
-})();
+// Determine whether this script is running inside a true third-party
+// (cross-site) iframe (e.g. Cloudflare Turnstile or Stripe). Worker patching,
+// iframe patching, and DOM insertion wrapping are skipped there so third-party
+// anti-bot widgets don't detect tampering and break, while same-site sibling
+// subdomains (e.g. `who.1ms.dog` embedded inside `check.1ms.dog`) retain full
+// iframe and Worker parity with the page's own locale/timezone overrides.
+import { isThirdPartyCrossSiteFrame } from "./frame-context";
+const isCrossOriginFrame = isThirdPartyCrossSiteFrame();
 
 // 12. Iframe patching (contentWindow/contentDocument getter overrides)
 import { installIframePatching } from "./iframe-patching";
