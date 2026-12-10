@@ -15,7 +15,12 @@ import { setDebugEnabled, setVerbosityLevel, createLogger } from "@/shared/utils
 import { now } from "@/shared/utils/safe-time";
 import { setWebRTCProtection } from "./webrtc";
 import { updateBadge, applyTabIndicator } from "./badge";
-import { broadcastSettingsToTabs, sendSettingsToTab, checkTabInjection } from "./tabs";
+import {
+  broadcastSettingsToTabs,
+  sendSettingsToTab,
+  checkTabInjection,
+  isRestrictedUrl,
+} from "./tabs";
 import { computeEffectiveSiteLocations } from "@/shared/utils/scope";
 import { computeEffectiveLocationPrecision } from "@/shared/precision/offset";
 import { isTimeCadence, validatePrecisionCadence } from "@/shared/precision/cadence";
@@ -548,6 +553,17 @@ async function onAlarm(alarm: Alarms.Alarm): Promise<void> {
     } else if (attempt >= MAX_ATTEMPT) {
       // Final attempt failed
       setActionBadge(tabId, "orange", "!");
+    } else {
+      // If the tab already closed, was discarded, or navigated to a restricted
+      // page, clear remaining retry alarms instead of pinging a gone tab again.
+      try {
+        const currentTab = await browser.tabs.get(tabId);
+        if (currentTab.discarded || (currentTab.url != null && isRestrictedUrl(currentTab.url))) {
+          await clearAlarmsForTab(tabId);
+        }
+      } catch {
+        await clearAlarmsForTab(tabId);
+      }
     }
   } catch {
     // Tab closed during check

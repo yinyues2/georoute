@@ -204,7 +204,6 @@ export const originalAppend = Element.prototype.append;
 export const originalPrepend = Element.prototype.prepend;
 export const originalReplaceWith = Element.prototype.replaceWith;
 export const originalInsertAdjacentElement = Element.prototype.insertAdjacentElement;
-export const originalInsertAdjacentHTML = Element.prototype.insertAdjacentHTML;
 /* eslint-enable @typescript-eslint/unbound-method */
 
 // ── Mutable spoofing state ───────────────────────────────────────────
