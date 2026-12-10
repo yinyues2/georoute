@@ -36,9 +36,26 @@ describe("CSP Compatibility Tests", () => {
       expect(status.error).toBeNull();
     });
 
-    test("injection failure is logged with error details", async () => {
+    test("routine no-receiver tab errors do not spam console.error", async () => {
       const tabId = 789;
-      const errorMessage = "Receiving end does not exist";
+      const errorMessage = "Could not establish connection. Receiving end does not exist.";
+
+      const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      browser.tabs.sendMessage.mockRejectedValue(new Error(errorMessage));
+
+      const status = await background.checkTabInjection(tabId);
+
+      expect(status.injected).toBe(false);
+      expect(status.error).toContain("Receiving end does not exist");
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+
+      consoleErrorSpy.mockRestore();
+    });
+
+    test("unexpected injection errors are still logged with error details", async () => {
+      const tabId = 790;
+      const errorMessage = "Unexpected runtime failure";
 
       const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 

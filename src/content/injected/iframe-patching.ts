@@ -44,10 +44,7 @@ import {
   adoptOverridesInto,
   installOverride,
   installScrubbedAccessor,
-  stripConstruct,
   registerOverride,
-  accessorMaskName,
-  disguiseAsNative,
   stripExtensionFramesFromStack,
 } from "./function-masking";
 import { installErrorReportSanitizerOn } from "./error-report-sanitizer";
@@ -796,7 +793,6 @@ function installIframeOverrides(iframeWindow: Window): void {
         prepend: (...nodes: Array<Node | string>) => void;
         replaceWith: (...nodes: Array<Node | string>) => void;
         insertAdjacentElement: (pos: InsertPosition, el: Element) => Element | null;
-        insertAdjacentHTML: (pos: InsertPosition, html: string) => void;
       };
 
       const origAppend = elProto.append;
@@ -806,8 +802,6 @@ function installIframeOverrides(iframeWindow: Window): void {
       const origReplaceWith = elProto.replaceWith;
 
       const origInsertAdjacentElement = elProto.insertAdjacentElement;
-
-      const origInsertAdjacentHTML = elProto.insertAdjacentHTML;
 
       installOverride(
         elProto,
@@ -852,37 +846,10 @@ function installIframeOverrides(iframeWindow: Window): void {
         }
       );
 
-      installOverride(
-        elProto,
-        "insertAdjacentHTML",
-        function (this: Element, position: InsertPosition, text: string): void {
-          origInsertAdjacentHTML.call(this, position, text);
-          scanAndPatchIframesHere(this.parentElement ?? this);
-        }
-      );
-
-      // innerHTML setter — catches the `div.innerHTML = "<iframe>"`
-      // arkenfox pattern from inside the iframe's realm.
-      const innerHTMLDesc = Object.getOwnPropertyDescriptor(elProto, "innerHTML");
-      if (innerHTMLDesc?.set) {
-        // eslint-disable-next-line @typescript-eslint/unbound-method -- intentional: re-bound via .call(this) inside the wrapper
-        const origInnerHTMLSet = innerHTMLDesc.set;
-        const innerHTMLSetter = stripConstruct(function (this: Element, value: string) {
-          origInnerHTMLSet.call(this, value);
-          scanAndPatchIframesHere(this);
-        });
-        // Native accessor shape: `name` "set innerHTML", and the engine's own
-        // accessor toString (see accessorMaskName), as for the iframe getters.
-        registerOverride(innerHTMLSetter, accessorMaskName("set", "innerHTML"));
-        disguiseAsNative(innerHTMLSetter, "set innerHTML", 1);
-        Object.defineProperty(elProto, "innerHTML", {
-          // eslint-disable-next-line @typescript-eslint/unbound-method -- intentional: passing original getter descriptor to Object.defineProperty
-          get: innerHTMLDesc.get,
-          set: innerHTMLSetter,
-          configurable: innerHTMLDesc.configurable,
-          enumerable: innerHTMLDesc.enumerable,
-        });
-      }
+      // Leave `innerHTML` and `insertAdjacentHTML` native inside nested
+      // iframes as well so site HTML/SVG parser diagnostics are never blamed
+      // on the extension (covered by DOM insertion wrappers, contentWindow
+      // getters, and MutationObserver below).
     }
 
     // ── 7c. MutationObserver fallback on the iframe's document ─────────

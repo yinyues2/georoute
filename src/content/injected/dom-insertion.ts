@@ -17,15 +17,8 @@ import {
   originalPrepend,
   originalReplaceWith,
   originalInsertAdjacentElement,
-  originalInsertAdjacentHTML,
 } from "./state";
-import {
-  installOverride,
-  registerOverride,
-  accessorMaskName,
-  disguiseAsNative,
-  stripConstruct,
-} from "./function-masking";
+import { installOverride } from "./function-masking";
 import { createLogger } from "@/shared/utils/debug-logger";
 
 const logger = createLogger("INJ");
@@ -137,42 +130,16 @@ export function installDomInsertionWrapping(): void {
     }
   );
 
-  // Wrap Element.prototype.insertAdjacentHTML — parses HTML string which
-  // may contain <iframe> elements. After insertion we scan the parent.
-  installOverride(
-    Element.prototype,
-    "insertAdjacentHTML",
-    function (this: Element, position: InsertPosition, text: string): void {
-      originalInsertAdjacentHTML.call(this, position, text);
-      logger.trace("DOM insertion (insertAdjacentHTML): scanning for iframes");
-      scanAndPatchIframes(this.parentElement ?? this);
-    }
-  );
-
-  // Wrap innerHTML setter — arkenfox uses div.innerHTML = `<iframe>` then
-  // appends the div. We intercept innerHTML to patch iframes immediately.
-  const innerHTMLDesc = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML");
-  if (innerHTMLDesc?.set) {
-    // eslint-disable-next-line @typescript-eslint/unbound-method -- intentional: re-bound via .call(this) inside the wrapper
-    const originalInnerHTMLSet = innerHTMLDesc.set;
-
-    const innerHTMLSetter = stripConstruct(function (this: Element, value: string) {
-      originalInnerHTMLSet.call(this, value);
-      logger.trace("DOM insertion (innerHTML): scanning for iframes");
-      scanAndPatchIframes(this);
-    });
-    // Native accessor shape: `name` "set innerHTML", and the engine's own
-    // accessor toString (see accessorMaskName), as for the iframe getters.
-    registerOverride(innerHTMLSetter, accessorMaskName("set", "innerHTML"));
-    disguiseAsNative(innerHTMLSetter, "set innerHTML", 1);
-    Object.defineProperty(Element.prototype, "innerHTML", {
-      // eslint-disable-next-line @typescript-eslint/unbound-method -- intentional: passing original getter descriptor to Object.defineProperty
-      get: innerHTMLDesc.get,
-      set: innerHTMLSetter,
-      configurable: innerHTMLDesc.configurable,
-      enumerable: innerHTMLDesc.enumerable,
-    });
-  }
+  // Deliberately leave `Element.prototype.innerHTML` and
+  // `Element.prototype.insertAdjacentHTML` native: wrapping HTML-parser entry
+  // points puts this extension script at the top of the V8 stack whenever ANY
+  // site parses malformed SVG (`<path> attribute d`) or inserts speculation
+  // rules, causing Chromium to blame the extension in `chrome://extensions/`.
+  // Detached `div.innerHTML = "<iframe>"` followed by `appendChild(div)` is
+  // already caught synchronously by `Node.prototype.appendChild`, direct
+  // `iframe.contentWindow` access is caught by the getter override, and
+  // connected HTML mutations are covered by the MutationObserver below (plus
+  // renderer-wide CDP overrides in Engine-level Spoofing mode).
 
   // Fallback: MutationObserver for edge cases (e.g., iframes created by
   // browser internals or patterns we haven't wrapped).

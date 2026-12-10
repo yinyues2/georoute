@@ -29,8 +29,8 @@ GeoRoute reads your live split-tunnel routing decisions and keeps **every browse
 
 1. Go to the [**GitHub Releases**](https://github.com/yinyues2/georoute/releases) page.
 2. Download the ZIP for your browser and unzip it:
-   - **Chrome / Edge / Brave / Arc:** `georoute-chromium-v2.3.1.zip` (latest release)
-   - **Firefox:** `georoute-firefox-v2.3.1.zip` (latest release)
+   - **Chrome / Edge / Brave / Arc:** `georoute-chromium-v2.3.2.zip` (latest release)
+   - **Firefox:** `georoute-firefox-v2.3.2.zip` (latest release)
 
 ### Step 2: Load It in Your Browser
 

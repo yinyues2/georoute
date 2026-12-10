@@ -230,6 +230,9 @@ export async function injectContentScriptIntoExistingTabs(): Promise<void> {
   }
 }
 
+const TRANSIENT_NO_RECEIVER_RE =
+  /receiving end does not exist|could not establish connection|no tab with id|tab was closed|message port closed/i;
+
 /**
  * Check if content script is injected in a specific tab.
  */
@@ -238,7 +241,14 @@ export async function checkTabInjection(tabId: number): Promise<InjectionStatus>
     await browser.tabs.sendMessage(tabId, { type: "PING" });
     return { injected: true, error: null };
   } catch (error) {
-    logger.error(`Content script not responding in tab ${tabId}:`, error);
-    return { injected: false, error: error instanceof Error ? error.message : String(error) };
+    const errorMessage = error instanceof Error ? error.message : String(error);
+    if (TRANSIENT_NO_RECEIVER_RE.test(errorMessage)) {
+      // Expected when a tab is closed, discarded, restricted, or still loading.
+      // Logging at DEBUG avoids flooding the browser Extensions error console.
+      logger.debug(`Content script not responding in tab ${tabId}:`, errorMessage);
+    } else {
+      logger.error(`Content script not responding in tab ${tabId}:`, error);
+    }
+    return { injected: false, error: errorMessage };
   }
 }
