@@ -57,6 +57,18 @@ const PROBE_GROUP = String(
   args["probe-group"] || process.env.GEOROUTE_PROBE_GROUP || "GeoSpoof-Probe"
 );
 const PROBE_PORT = Number(args["probe-port"] || process.env.GEOROUTE_PROBE_PORT || 17899);
+const VALID_GEOIP_PROVIDERS = new Set(["ipinfo", "geojs", "freeipapi", "auto"]);
+function normalizeGeoIpProvider(raw, fallback = "ipinfo") {
+  if (typeof raw === "string") {
+    const v = raw.trim().toLowerCase();
+    if (VALID_GEOIP_PROVIDERS.has(v)) return v;
+  }
+  return fallback;
+}
+const DEFAULT_GEOIP_PROVIDER = normalizeGeoIpProvider(
+  args["geoip-provider"] || process.env.GEOROUTE_GEOIP_PROVIDER,
+  "ipinfo"
+);
 const CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const MAX_RULESET_FILE_BYTES = 12 * 1024 * 1024; // 12 MB safety cap
 const MAX_PROBE_RESPONSE_BYTES = 256 * 1024; // 256 KB safety cap for IP/GeoIP probe responses
@@ -746,106 +758,176 @@ async function detectExitIpViaProbePort() {
   throw new Error(`Exit IP probe failed (${errors.join("; ")})`);
 }
 
-async function geolocateIp(ip) {
-  const providers = [
-    async () => {
-      const resp = await fetch(`https://get.geojs.io/v1/ip/geo/${encodeURIComponent(ip)}.json`, {
-        signal: AbortSignal.timeout(6000),
-      });
-      if (!resp.ok) throw new Error(`geojs HTTP ${resp.status}`);
-      const d = await resp.json();
-      const lat = parseFloat(d.latitude);
-      const lng = parseFloat(d.longitude);
-      if (!Number.isFinite(lat) || !Number.isFinite(lng)) throw new Error("geojs invalid coords");
-      return {
-        ip,
-        latitude: lat,
-        longitude: lng,
-        city: d.city || "",
-        country: d.country || "",
-        countryCode: d.country_code || "",
-        timezone: d.timezone || "",
-      };
-    },
-    async () => {
-      const resp = await fetch(`https://ipinfo.io/${encodeURIComponent(ip)}/json`, {
-        signal: AbortSignal.timeout(6000),
-      });
-      if (!resp.ok) throw new Error(`ipinfo HTTP ${resp.status}`);
-      const d = await resp.json();
-      const parts = String(d.loc || "").split(",");
-      const lat = parseFloat(parts[0]);
-      const lng = parseFloat(parts[1]);
-      if (!Number.isFinite(lat) || !Number.isFinite(lng)) throw new Error("ipinfo invalid coords");
-      return {
-        ip,
-        latitude: lat,
-        longitude: lng,
-        city: d.city || "",
-        country: d.country || "",
-        countryCode: d.country || "",
-        timezone: d.timezone || "",
-      };
-    },
-    async () => {
-      const resp = await fetch(`https://free.freeipapi.com/api/json/${encodeURIComponent(ip)}`, {
-        signal: AbortSignal.timeout(6000),
-      });
-      if (!resp.ok) throw new Error(`freeipapi HTTP ${resp.status}`);
-      const d = await resp.json();
-      if (!Number.isFinite(d.latitude) || !Number.isFinite(d.longitude)) {
-        throw new Error("freeipapi invalid coords");
-      }
-      const tz =
-        Array.isArray(d.timeZones) && d.timeZones.length === 1 ? d.timeZones[0] : d.timeZone || "";
-      if (!tz) throw new Error("freeipapi missing timezone");
-      return {
-        ip,
-        latitude: d.latitude,
-        longitude: d.longitude,
-        city: d.cityName || "",
-        country: d.countryName || "",
-        countryCode: d.countryCode || "",
-        timezone: tz,
-      };
-    },
-  ];
+function parseGeoJsResponse(ip, d) {
+  const lat = parseFloat(d.latitude);
+  const lng = parseFloat(d.longitude);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) throw new Error("geojs invalid coords");
+  return {
+    ip,
+    latitude: lat,
+    longitude: lng,
+    city: d.city || "",
+    country: d.country || "",
+    countryCode: d.country_code || "",
+    timezone: d.timezone || "",
+    provider: "geojs",
+  };
+}
 
-  // Try direct fetch first; if network blocks direct GeoIP, fall back via probe port
-  try {
-    return await Promise.any(providers.map((fn) => fn()));
-  } catch {
-    const raw = await httpsGetViaHttpProxy(
-      `https://get.geojs.io/v1/ip/geo/${encodeURIComponent(ip)}.json`,
-      "127.0.0.1",
-      PROBE_PORT,
-      7000
-    );
-    const d = JSON.parse(raw);
-    const lat = parseFloat(d.latitude);
-    const lng = parseFloat(d.longitude);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
-      throw new Error("GeoIP lookup failed for exit IP");
-    }
-    return {
-      ip,
-      latitude: lat,
-      longitude: lng,
-      city: d.city || "",
-      country: d.country || "",
-      countryCode: d.country_code || "",
-      timezone: d.timezone || "",
-    };
+function parseIpInfoResponse(ip, d) {
+  const parts = String(d.loc || "").split(",");
+  const lat = parseFloat(parts[0]);
+  const lng = parseFloat(parts[1]);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) throw new Error("ipinfo invalid coords");
+  return {
+    ip,
+    latitude: lat,
+    longitude: lng,
+    city: d.city || "",
+    country: d.country || "",
+    countryCode: d.country || "",
+    timezone: d.timezone || "",
+    provider: "ipinfo",
+  };
+}
+
+function parseFreeIpApiResponse(ip, d) {
+  if (!Number.isFinite(d.latitude) || !Number.isFinite(d.longitude)) {
+    throw new Error("freeipapi invalid coords");
   }
+  const tz =
+    Array.isArray(d.timeZones) && d.timeZones.length === 1 ? d.timeZones[0] : d.timeZone || "";
+  if (!tz) throw new Error("freeipapi missing timezone");
+  return {
+    ip,
+    latitude: d.latitude,
+    longitude: d.longitude,
+    city: d.cityName || "",
+    country: d.countryName || "",
+    countryCode: d.countryCode || "",
+    timezone: tz,
+    provider: "freeipapi",
+  };
+}
+
+const GEOIP_PROVIDER_DEFS = {
+  ipinfo: {
+    url: (ip) => `https://ipinfo.io/${encodeURIComponent(ip)}/json`,
+    parse: parseIpInfoResponse,
+  },
+  geojs: {
+    url: (ip) => `https://get.geojs.io/v1/ip/geo/${encodeURIComponent(ip)}.json`,
+    parse: parseGeoJsResponse,
+  },
+  freeipapi: {
+    url: (ip) => `https://free.freeipapi.com/api/json/${encodeURIComponent(ip)}`,
+    parse: parseFreeIpApiResponse,
+  },
+};
+
+const DETERMINISTIC_FALLBACK_ORDER = ["ipinfo", "geojs", "freeipapi"];
+
+async function fetchGeoFromProvider(providerName, ip, viaProxy = false) {
+  const def = GEOIP_PROVIDER_DEFS[providerName];
+  if (!def) throw new Error(`Unknown GeoIP provider: ${providerName}`);
+  const targetUrl = def.url(ip);
+  if (viaProxy) {
+    const raw = await httpsGetViaHttpProxy(targetUrl, "127.0.0.1", PROBE_PORT, 7000);
+    return def.parse(ip, JSON.parse(raw));
+  }
+  const resp = await fetch(targetUrl, {
+    signal: AbortSignal.timeout(6000),
+    headers: { "User-Agent": "GeoRoute-Bridge/1.0" },
+  });
+  if (!resp.ok) throw new Error(`${providerName} HTTP ${resp.status}`);
+  return def.parse(ip, await resp.json());
+}
+
+/**
+ * Geolocate an exit IP according to the requested strategy:
+ *   - Fixed provider ("ipinfo" | "geojs" | "freeipapi"):
+ *       1) Try selected provider directly, then the SAME provider via PROBE_PORT.
+ *       2) Only if the selected provider fails on both paths, fall back in fixed
+ *          deterministic order across the remaining providers (never races).
+ *   - "auto" (Fastest):
+ *       1) Race reliable single-timezone providers ("ipinfo" + "geojs") directly,
+ *          falling back to "freeipapi" direct.
+ *       2) If direct fails, race ("ipinfo" + "geojs") via PROBE_PORT, then "freeipapi" via proxy.
+ */
+async function geolocateIp(ip, requestedProvider = DEFAULT_GEOIP_PROVIDER) {
+  const mode = normalizeGeoIpProvider(requestedProvider, DEFAULT_GEOIP_PROVIDER);
+
+  if (mode === "auto") {
+    const errors = [];
+    try {
+      return await Promise.any([
+        fetchGeoFromProvider("ipinfo", ip, false),
+        fetchGeoFromProvider("geojs", ip, false),
+      ]);
+    } catch (err) {
+      errors.push(`direct-race: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    try {
+      return await fetchGeoFromProvider("freeipapi", ip, false);
+    } catch (err) {
+      errors.push(`freeipapi-direct: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    try {
+      return await Promise.any([
+        fetchGeoFromProvider("ipinfo", ip, true),
+        fetchGeoFromProvider("geojs", ip, true),
+      ]);
+    } catch (err) {
+      errors.push(`proxy-race: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    try {
+      return await fetchGeoFromProvider("freeipapi", ip, true);
+    } catch (err) {
+      errors.push(`freeipapi-proxy: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    throw new Error(`GeoIP lookup failed for exit IP (${errors.join("; ")})`);
+  }
+
+  const ordered = [mode, ...DETERMINISTIC_FALLBACK_ORDER.filter((p) => p !== mode)];
+  const errors = [];
+  for (const providerName of ordered) {
+    try {
+      return await fetchGeoFromProvider(providerName, ip, false);
+    } catch (directErr) {
+      errors.push(
+        `${providerName}-direct: ${directErr instanceof Error ? directErr.message : String(directErr)}`
+      );
+    }
+    try {
+      return await fetchGeoFromProvider(providerName, ip, true);
+    } catch (proxyErr) {
+      errors.push(
+        `${providerName}-proxy: ${proxyErr instanceof Error ? proxyErr.message : String(proxyErr)}`
+      );
+    }
+  }
+  throw new Error(`GeoIP lookup failed for exit IP (${errors.join("; ")})`);
 }
 
 let probeMutex = Promise.resolve();
 
-function probeNodeExitGeo(nodeName, forceRefresh = false) {
+function cacheMatchesProvider(cached, requestedProvider) {
+  if (!cached || Date.now() - (cached.updatedAt || 0) > CACHE_TTL_MS) return false;
+  const mode = normalizeGeoIpProvider(requestedProvider, DEFAULT_GEOIP_PROVIDER);
+  if (mode === "auto") return true;
+  return cached.provider === mode;
+}
+
+function probeNodeExitGeo(
+  nodeName,
+  forceRefresh = false,
+  requestedProvider = DEFAULT_GEOIP_PROVIDER
+) {
+  const mode = normalizeGeoIpProvider(requestedProvider, DEFAULT_GEOIP_PROVIDER);
   const run = async () => {
     if (!forceRefresh) {
       const cached = exitIpCache[nodeName];
-      if (cached && Date.now() - cached.updatedAt <= CACHE_TTL_MS) {
+      if (cacheMatchesProvider(cached, mode)) {
         return { ok: true, nodeName, ...cached, cached: true };
       }
     }
@@ -864,8 +946,8 @@ function probeNodeExitGeo(nodeName, forceRefresh = false) {
     // 2. Detect real exit IP strictly through the dedicated probe listener
     const ip = await detectExitIpViaProbePort();
 
-    // 3. Geolocate exit IP to exact city + IANA timezone
-    const geo = await geolocateIp(ip);
+    // 3. Geolocate exit IP to exact city + IANA timezone using the chosen source
+    const geo = await geolocateIp(ip, mode);
     const record = {
       ...geo,
       updatedAt: Date.now(),
@@ -874,7 +956,7 @@ function probeNodeExitGeo(nodeName, forceRefresh = false) {
     saveExitIpCache();
 
     console.log(
-      `[georoute-bridge] Probed "${nodeName}" -> ${geo.ip} (${geo.city || "?"}, ${geo.country || "?"}, ${geo.timezone || "?"})`
+      `[georoute-bridge] Probed "${nodeName}" [${geo.provider || mode}] -> ${geo.ip} (${geo.city || "?"}, ${geo.country || "?"}, ${geo.timezone || "?"})`
     );
     return { ok: true, nodeName, ...record, cached: false };
   };
@@ -1010,6 +1092,7 @@ const server = http.createServer(async (req, res) => {
           ruleSetCount: ruleSets.length,
           probeGroup: PROBE_GROUP,
           probePort: PROBE_PORT,
+          geoipProvider: DEFAULT_GEOIP_PROVIDER,
           cachedNodes: Object.keys(exitIpCache).length,
         },
         origin
@@ -1025,6 +1108,15 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "GET" && urlObj.pathname === "/probe-cache") {
       sendJson(res, 200, { ok: true, cache: exitIpCache }, origin);
+      return;
+    }
+
+    if (req.method === "POST" && urlObj.pathname === "/clear-probe-cache") {
+      const cleared = Object.keys(exitIpCache).length;
+      exitIpCache = {};
+      saveExitIpCache();
+      console.log(`[georoute-bridge] Cleared exit-ip cache (${cleared} entries)`);
+      sendJson(res, 200, { ok: true, cleared }, origin);
       return;
     }
 
@@ -1091,7 +1183,12 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
-      const result = await probeNodeExitGeo(nodeName, body.forceRefresh === true);
+      const requestedProvider = normalizeGeoIpProvider(body.geoipProvider, DEFAULT_GEOIP_PROVIDER);
+      const result = await probeNodeExitGeo(
+        nodeName,
+        body.forceRefresh === true,
+        requestedProvider
+      );
       sendJson(res, 200, result, origin);
       return;
     }
@@ -1152,5 +1249,7 @@ server.listen(BRIDGE_PORT, BRIDGE_HOST, () => {
   console.log(
     `[georoute-bridge] Config dir: ${initialRuntimeConfig.configDir || "(waiting for Clash / Mihomo)"}`
   );
-  console.log(`[georoute-bridge] Probe target: group="${PROBE_GROUP}" via 127.0.0.1:${PROBE_PORT}`);
+  console.log(
+    `[georoute-bridge] Probe target: group="${PROBE_GROUP}" via 127.0.0.1:${PROBE_PORT} (default GeoIP: ${DEFAULT_GEOIP_PROVIDER})`
+  );
 });

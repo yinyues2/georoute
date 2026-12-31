@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { DEFAULT_SETTINGS, type Settings } from "@/shared/types/settings";
+import {
+  DEFAULT_PROXY_ROUTING_SETTINGS,
+  DEFAULT_SETTINGS,
+  type Settings,
+} from "@/shared/types/settings";
 import {
   _resetProxyRoutingStateForTest,
   buildTabRoutingInsight,
@@ -28,7 +32,7 @@ function makeProxySettings(overrides: Partial<Settings> = {}): Settings {
     debuggerModeEnabled: true,
     localeSpoofing: { mode: "match" },
     proxyRouting: {
-      ...DEFAULT_SETTINGS.proxyRouting,
+      ...DEFAULT_PROXY_ROUTING_SETTINGS,
       enabled: true,
       controllerUrl: "http://127.0.0.1:9097",
       secret: "test-secret",
@@ -37,6 +41,7 @@ function makeProxySettings(overrides: Partial<Settings> = {}): Settings {
       bypassDirect: true,
       bypassWebrtcOnDirect: true,
       filterSpeechVoices: true,
+      geoipProvider: "ipinfo",
       nodeOverrides: {},
     },
     ...overrides,
@@ -502,6 +507,7 @@ describe("split-tunnel proxy routing end-to-end integration", () => {
                   country: "US",
                   countryCode: "US",
                   timezone: "America/Los_Angeles",
+                  provider: "ipinfo",
                   updatedAt: now,
                 },
                 "🇺🇸 US-Home-03": {
@@ -512,6 +518,7 @@ describe("split-tunnel proxy routing end-to-end integration", () => {
                   country: "US",
                   countryCode: "US",
                   timezone: "America/Los_Angeles",
+                  provider: "ipinfo",
                   updatedAt: now,
                 },
                 "🇯🇵 JP-Transit-01": {
@@ -522,6 +529,7 @@ describe("split-tunnel proxy routing end-to-end integration", () => {
                   country: "Japan",
                   countryCode: "JP",
                   timezone: "Asia/Tokyo",
+                  provider: "ipinfo",
                   updatedAt: now,
                 },
               },
@@ -636,5 +644,185 @@ describe("split-tunnel proxy routing end-to-end integration", () => {
         ?.isDynamic
     ).toBe(true);
     vi.useRealTimers();
+  });
+
+  test("selectable GeoIP source defaults to ipinfo, passes provider to bridge, and rejects mismatched cache entries", async () => {
+    const probeRequests: Array<{
+      nodeName?: string;
+      forceRefresh?: boolean;
+      geoipProvider?: string;
+    }> = [];
+    let clearedBridgeCache = false;
+    const now = Date.now();
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: string | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/version")) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ version: "alpha-smart-1348c4d", meta: true }), {
+              status: 200,
+            })
+          );
+        }
+        if (url.endsWith("/configs")) {
+          return Promise.resolve(new Response(JSON.stringify({ mode: "rule" }), { status: 200 }));
+        }
+        if (url.endsWith("/proxies")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                proxies: {
+                  Google: { name: "Google", type: "Selector", now: "🇺🇸 US-Home-03" },
+                  "🇺🇸 US-Home-03": { name: "🇺🇸 US-Home-03", type: "Shadowsocks", alive: true },
+                },
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (url.endsWith("/rules")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                rules: [{ type: "Match", payload: "", proxy: "Google" }],
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (url.endsWith("/health")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                ok: true,
+                ruleSetCount: 0,
+                probeReady: true,
+                geoipProvider: "ipinfo",
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (url.endsWith("/rulesets")) {
+          return Promise.resolve(new Response(JSON.stringify({ ruleSets: [] }), { status: 200 }));
+        }
+        if (url.endsWith("/probe-cache")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                ok: true,
+                cache: {
+                  // Stale entry from geojs (should be skipped when geoipProvider === "ipinfo")
+                  "🇺🇸 US-Home-03": {
+                    ip: "198.51.100.42",
+                    latitude: 33.7389,
+                    longitude: -117.748,
+                    city: "Irvine",
+                    country: "United States",
+                    countryCode: "US",
+                    timezone: "America/Los_Angeles",
+                    provider: "geojs",
+                    updatedAt: now,
+                  },
+                },
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (url.endsWith("/clear-probe-cache")) {
+          clearedBridgeCache = true;
+          return Promise.resolve(
+            new Response(JSON.stringify({ ok: true, cleared: 1 }), { status: 200 })
+          );
+        }
+        if (url.endsWith("/probe-node")) {
+          const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
+            nodeName?: string;
+            forceRefresh?: boolean;
+            geoipProvider?: string;
+          };
+          probeRequests.push(body);
+          const isGeoJs = body.geoipProvider === "geojs";
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                ok: true,
+                nodeName: body.nodeName,
+                ip: "198.51.100.42",
+                latitude: isGeoJs ? 33.7389 : 33.6829,
+                longitude: isGeoJs ? -117.748 : -117.8298,
+                city: "Irvine",
+                country: isGeoJs ? "United States" : "US",
+                countryCode: "US",
+                timezone: "America/Los_Angeles",
+                provider: isGeoJs ? "geojs" : "ipinfo",
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        return Promise.resolve(new Response("Not Found", { status: 404 }));
+      })
+    );
+
+    const ipinfoSettings = makeProxySettings({
+      proxyRouting: { ...DEFAULT_PROXY_ROUTING_SETTINGS, enabled: true, geoipProvider: "ipinfo" },
+    });
+    await syncProxyRouting(ipinfoSettings, { triggerProbes: false, notifyOnChange: false });
+
+    // Stale geojs entry in /probe-cache was NOT hydrated when ipinfo is selected, so probing runs
+    const res1 = await probeProxyNode("🇺🇸 US-Home-03", ipinfoSettings.proxyRouting!, false);
+    expect("success" in res1 && res1.success).toBe(true);
+    if ("success" in res1) {
+      expect(res1.entry.geoipProvider).toBe("ipinfo");
+      expect(res1.entry.location.latitude).toBeCloseTo(33.6829, 4);
+    }
+    expect(probeRequests).toHaveLength(1);
+    expect(probeRequests[0]).toMatchObject({
+      nodeName: "🇺🇸 US-Home-03",
+      geoipProvider: "ipinfo",
+    });
+
+    // Repeat probe with same provider hits local cache (no extra network request)
+    const resCached = await probeProxyNode("🇺🇸 US-Home-03", ipinfoSettings.proxyRouting!, false);
+    expect("success" in resCached && resCached.success).toBe(true);
+    expect(probeRequests).toHaveLength(1);
+
+    // Switching to "geojs" triggers a fresh probe even with forceRefresh=false
+    const geojsCfg = { ...ipinfoSettings.proxyRouting!, geoipProvider: "geojs" as const };
+    const res2 = await probeProxyNode("🇺🇸 US-Home-03", geojsCfg, false);
+    expect("success" in res2 && res2.success).toBe(true);
+    if ("success" in res2) {
+      expect(res2.entry.geoipProvider).toBe("geojs");
+      expect(res2.entry.location.latitude).toBeCloseTo(33.7389, 4);
+    }
+    expect(probeRequests).toHaveLength(2);
+    expect(probeRequests[1]).toMatchObject({
+      nodeName: "🇺🇸 US-Home-03",
+      geoipProvider: "geojs",
+    });
+
+    // Switching to "auto" reuses any fresh valid probed entry and passes "auto" when forced
+    const autoCfg = { ...ipinfoSettings.proxyRouting!, geoipProvider: "auto" as const };
+    const resAutoCached = await probeProxyNode("🇺🇸 US-Home-03", autoCfg, false);
+    expect("success" in resAutoCached && resAutoCached.success).toBe(true);
+    expect(probeRequests).toHaveLength(2);
+
+    const resAutoForced = await probeProxyNode("🇺🇸 US-Home-03", autoCfg, true);
+    expect("success" in resAutoForced && resAutoForced.success).toBe(true);
+    expect(probeRequests).toHaveLength(3);
+    expect(probeRequests[2]).toMatchObject({
+      nodeName: "🇺🇸 US-Home-03",
+      forceRefresh: true,
+      geoipProvider: "auto",
+    });
+
+    // clearAllProbedGeoCache notifies bridge /clear-probe-cache
+    const { clearAllProbedGeoCache } = await import("@/background/proxy-routing");
+    await clearAllProbedGeoCache(ipinfoSettings.proxyRouting);
+    expect(clearedBridgeCache).toBe(true);
   });
 });

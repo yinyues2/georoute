@@ -4,7 +4,7 @@
 
 This single-file, **zero-dependency** Node.js script (`mihomo-bridge.mjs`) is strictly optional for power users who want two advanced capabilities that browser extension sandboxes do not allow:
 
-1. **Exact Local RuleSet Pre-Matching** — reads your local Mihomo / Clash `ruleset/*.yaml` files (`classical` and `domain` behaviors) so every tab's exit node is known *before* its first `<script>` executes.
+1. **Exact Local RuleSet Pre-Matching** — reads your local Mihomo / Clash `ruleset/*.yaml` files (`classical` and `domain` behaviors) so every tab's exit node is known _before_ its first `<script>` executes.
 2. **Automatic Per-Node Exit-IP Probing** — discovers the true public exit IP, city, coordinates, and IANA timezone of every proxy node (helpful if you have many unnamed US/CA/AU or IEPL/IX transit nodes).
 
 > **Transparency Note:** `mihomo-bridge.mjs` is one plain, auditable, zero-dependency JavaScript file. It stays cleanly idle with zero errors when Clash / Mihomo is closed and automatically re-detects your runtime YAML if Clash Verge restarts or changes profiles. Optional Windows convenience launchers (`start-bridge-windows.cmd` and `install-windows-autostart.ps1`) are also open-sourced here so you can inspect them and choose whether to use them.
@@ -58,19 +58,23 @@ It automatically detects Clash Verge / Clash Party / FlClash / `~/.config/mihomo
 
 #### Optional CLI Flags / Environment Variables
 
-| Flag | Env Variable | Default | Description |
-| :--- | :--- | :--- | :--- |
-| `--port` | `GEOROUTE_BRIDGE_PORT` | `19098` | Local bridge listen port (`127.0.0.1` only) |
-| `--token` | `GEOROUTE_BRIDGE_TOKEN` | _(empty)_ | Optional Bearer token for bridge auth |
-| `--controller` | `MIHOMO_CONTROLLER` | _(auto-detected)_ | Mihomo External Controller URL |
-| `--secret` | `MIHOMO_SECRET` | _(auto-detected)_ | Mihomo External Controller secret |
-| `--config-dir` | `MIHOMO_CONFIG_DIR` | _(auto-detected)_ | Mihomo / Clash Verge working directory |
-| `--probe-group` | `GEOROUTE_PROBE_GROUP` | `GeoSpoof-Probe` | Isolated selector group name |
-| `--probe-port` | `GEOROUTE_PROBE_PORT` | `17899` | Loopback listener port bound to probe group |
+| Flag               | Env Variable              | Default           | Description                                                                                                                                                    |
+| :----------------- | :------------------------ | :---------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--port`           | `GEOROUTE_BRIDGE_PORT`    | `19098`           | Local bridge listen port (`127.0.0.1` only)                                                                                                                    |
+| `--token`          | `GEOROUTE_BRIDGE_TOKEN`   | _(empty)_         | Optional Bearer token for bridge auth                                                                                                                          |
+| `--controller`     | `MIHOMO_CONTROLLER`       | _(auto-detected)_ | Mihomo External Controller URL                                                                                                                                 |
+| `--secret`         | `MIHOMO_SECRET`           | _(auto-detected)_ | Mihomo External Controller secret                                                                                                                              |
+| `--config-dir`     | `MIHOMO_CONFIG_DIR`       | _(auto-detected)_ | Mihomo / Clash Verge working directory                                                                                                                         |
+| `--probe-group`    | `GEOROUTE_PROBE_GROUP`    | `GeoSpoof-Probe`  | Isolated selector group name                                                                                                                                   |
+| `--probe-port`     | `GEOROUTE_PROBE_PORT`     | `17899`           | Loopback listener port bound to probe group                                                                                                                    |
+| `--geoip-provider` | `GEOROUTE_GEOIP_PROVIDER` | `ipinfo`          | Default GeoIP lookup source (`ipinfo`, `geojs`, `freeipapi`, or `auto` for fastest concurrent race). Can also be overridden per request from the extension UI. |
 
 ### 3. Sync in GeoRoute
 
 Open **GeoRoute → ⚙️ Settings → Split-Tunnel Proxy**:
 
 1. Keep **Bridge URL** at `http://127.0.0.1:19098` (and enter Bridge Token if you passed `--token`).
-2. Click **Save & Sync**, then click **Probe All Exit IPs**.
+2. Pick your preferred **Exit-IP GeoIP Source** (`ipinfo.io` by default for consistent cross-device coordinates, or `Auto (Fastest)`).
+3. Click **Save & Sync**, then click **Probe All Exit IPs**.
+
+> **Provider-aware cache:** Cached exit-IP entries in `exit-ip-cache.json` record which GeoIP provider produced them. Switching to a different fixed provider automatically bypasses mismatched entries (or clears via `POST /clear-probe-cache`) and re-probes cleanly.

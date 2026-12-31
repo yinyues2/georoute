@@ -14,6 +14,25 @@ export type NodeGeoSource = "manual" | "probed" | "inferred";
 export type NodeGeoConfidence = "exact" | "city" | "country";
 
 /**
+ * GeoIP lookup strategy used by the Companion Bridge when probing a node's
+ * real public exit IP:
+ *   - "ipinfo"    — Deterministic primary: ipinfo.io (default; consistent across devices)
+ *   - "geojs"     — Deterministic primary: get.geojs.io
+ *   - "freeipapi" — Deterministic primary: free.freeipapi.com
+ *   - "auto"      — Fastest concurrent race (Promise.any over ipinfo + geojs, fallback freeipapi)
+ */
+export type GeoIpProvider = "ipinfo" | "geojs" | "freeipapi" | "auto";
+
+export const VALID_GEOIP_PROVIDERS: readonly GeoIpProvider[] = [
+  "ipinfo",
+  "geojs",
+  "freeipapi",
+  "auto",
+];
+
+export const DEFAULT_GEOIP_PROVIDER: GeoIpProvider = "ipinfo";
+
+/**
  * Stored or resolved geographic identity for one specific proxy exit node.
  */
 export interface NodeLocationEntry {
@@ -25,6 +44,8 @@ export interface NodeLocationEntry {
   confidence: NodeGeoConfidence;
   /** Public exit IP observed when source === "probed". */
   exitIp?: string;
+  /** Concrete GeoIP provider that produced this entry when source === "probed". */
+  geoipProvider?: Exclude<GeoIpProvider, "auto">;
   /** ISO country code if known (e.g. "US", "JP", "HK"). */
   countryCode?: string;
   /** True when guessed only at country level for a multi-timezone country (e.g. US). */
@@ -70,6 +91,12 @@ export interface ProxyRoutingSettings {
    */
   filterSpeechVoices: boolean;
   /**
+   * Preferred GeoIP database used by Companion Bridge exit-IP probing.
+   * Defaults to "ipinfo" so multiple machines resolve identical coordinates for the same exit IP;
+   * "auto" enables fastest-response concurrent racing.
+   */
+  geoipProvider: GeoIpProvider;
+  /**
    * Per-node overrides (manual user picks or probed exit-IP results).
    * Keyed by exact Mihomo leaf node name.
    */
@@ -85,6 +112,7 @@ export const DEFAULT_PROXY_ROUTING_SETTINGS: ProxyRoutingSettings = {
   bypassDirect: true,
   bypassWebrtcOnDirect: true,
   filterSpeechVoices: true,
+  geoipProvider: DEFAULT_GEOIP_PROVIDER,
   nodeOverrides: {},
 };
 

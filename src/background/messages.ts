@@ -136,6 +136,7 @@ import {
 import {
   buildManualNodeOverride,
   buildTabRoutingInsight,
+  clearAllProbedGeoCache,
   clearProbedGeoForNode,
   getProxyRoutingStatus,
   probeProxyNode,
@@ -1422,12 +1423,15 @@ async function deliverProxyRoutingChange(updated: Settings): Promise<void> {
 
 export async function handleSetProxyRoutingSettings(
   payload: SetProxyRoutingSettingsPayload
-): Promise<{ success: true; status: ReturnType<typeof getProxyRoutingStatus> } | { error: string }> {
+): Promise<
+  { success: true; status: ReturnType<typeof getProxyRoutingStatus> } | { error: string }
+> {
   if (!payload?.proxyRouting || typeof payload.proxyRouting !== "object") {
     return { error: "INVALID_PAYLOAD" };
   }
 
   let updated: Settings;
+  let geoipProviderChanged = false;
   try {
     const saved = await updateSettingsWith((current) => {
       const prev = getProxyRouting(current);
@@ -1437,6 +1441,7 @@ export async function handleSetProxyRoutingSettings(
         configured: true,
         nodeOverrides: payload.proxyRouting.nodeOverrides ?? prev.nodeOverrides,
       });
+      geoipProviderChanged = prev.geoipProvider !== merged.geoipProvider;
       return {
         proxyRouting: merged,
         // Once Clash / Mihomo split-tunnel is configured, the Main-screen switch
@@ -1449,6 +1454,10 @@ export async function handleSetProxyRoutingSettings(
     updated = saved;
   } catch {
     return { error: "STORAGE_ERROR" };
+  }
+
+  if (geoipProviderChanged) {
+    await clearAllProbedGeoCache(updated.proxyRouting);
   }
 
   const status = await syncProxyRouting(updated, {

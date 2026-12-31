@@ -81,7 +81,7 @@ describe("Settings screen structure", () => {
 
   test("every picker value row is a label over a select named by its label span", () => {
     const rows = byId("settingsView").querySelectorAll<HTMLLabelElement>("label.value-row");
-    expect(rows.length).toBe(6);
+    expect(rows.length).toBe(7);
     rows.forEach((row) => {
       const select = row.querySelector(":scope > select")!;
       expect(row.htmlFor).toBe(select.id);

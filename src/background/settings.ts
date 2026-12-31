@@ -20,7 +20,11 @@ import {
   MAX_PRECISION_RADIUS_M,
   MAX_FAVORITES,
 } from "@/shared/types/settings";
-import { MAX_NODE_OVERRIDES } from "@/shared/proxy-routing/types";
+import {
+  DEFAULT_GEOIP_PROVIDER,
+  MAX_NODE_OVERRIDES,
+  VALID_GEOIP_PROVIDERS,
+} from "@/shared/proxy-routing/types";
 import { isValidIANATimezone } from "@/shared/utils/type-guards";
 import { isSupportedLocale } from "@/shared/i18n/locales";
 import { validateLocaleSpoofing } from "@/shared/locale/resolver";
@@ -350,6 +354,14 @@ export function validateProxyRoutingSettings(value: unknown): ProxyRoutingSettin
   if (typeof raw.filterSpeechVoices === "boolean") {
     base.filterSpeechVoices = raw.filterSpeechVoices;
   }
+  if (
+    typeof raw.geoipProvider === "string" &&
+    (VALID_GEOIP_PROVIDERS as readonly string[]).includes(raw.geoipProvider)
+  ) {
+    base.geoipProvider = raw.geoipProvider;
+  } else {
+    base.geoipProvider = DEFAULT_GEOIP_PROVIDER;
+  }
   if (raw.configured === true || base.enabled || base.secret.length > 0) {
     base.configured = true;
   }
@@ -427,6 +439,12 @@ export function validateProxyRoutingSettings(value: unknown): ProxyRoutingSettin
         source,
         confidence,
         exitIp: typeof entry.exitIp === "string" ? entry.exitIp.slice(0, 64) : undefined,
+        geoipProvider:
+          entry.geoipProvider === "ipinfo" ||
+          entry.geoipProvider === "geojs" ||
+          entry.geoipProvider === "freeipapi"
+            ? entry.geoipProvider
+            : undefined,
         countryCode:
           typeof entry.countryCode === "string" ? entry.countryCode.slice(0, 8) : undefined,
         multiTimezoneCountry: entry.multiTimezoneCountry === true,

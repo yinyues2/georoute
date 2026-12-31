@@ -13,10 +13,16 @@ import type {
   ProxyRoutingStatusResponse,
   TabRoutingInsightResponse,
 } from "@/shared/types/messages";
-import type { ConsistencyAuditItem, NodeLocationEntry } from "@/shared/proxy-routing/types";
+import type {
+  ConsistencyAuditItem,
+  GeoIpProvider,
+  NodeLocationEntry,
+} from "@/shared/proxy-routing/types";
+import { DEFAULT_GEOIP_PROVIDER } from "@/shared/proxy-routing/types";
 import { clearChildren } from "./ui";
 import { showPopupView } from "./views";
 import { fitNavBar } from "./filters-nav";
+import { syncValueRow } from "./settings-rows";
 
 let onSettingsChanged: (() => Promise<void>) | null = null;
 let wired = false;
@@ -160,6 +166,16 @@ export function initProxyRoutingControl(): void {
       void saveAndSyncFromForm();
     });
   }
+
+  const geoipSelect = document.getElementById(
+    "proxyGeoipProviderSelect"
+  ) as HTMLSelectElement | null;
+  if (geoipSelect) {
+    geoipSelect.addEventListener("change", () => {
+      syncValueRow(geoipSelect);
+      void saveAndSyncFromForm();
+    });
+  }
 }
 
 /** Populate form inputs and Settings row summary from loaded Settings. */
@@ -190,6 +206,9 @@ export function restoreProxyRoutingControl(settings: Settings): void {
   const filterSpeech = document.getElementById(
     "proxyFilterSpeechToggle"
   ) as HTMLInputElement | null;
+  const geoipSelect = document.getElementById(
+    "proxyGeoipProviderSelect"
+  ) as HTMLSelectElement | null;
 
   if (enabledToggle) enabledToggle.checked = cfg.enabled;
   if (controllerInput && document.activeElement !== controllerInput) {
@@ -207,6 +226,10 @@ export function restoreProxyRoutingControl(settings: Settings): void {
   if (bypassDirect) bypassDirect.checked = cfg.bypassDirect;
   if (bypassWebrtc) bypassWebrtc.checked = cfg.bypassWebrtcOnDirect;
   if (filterSpeech) filterSpeech.checked = cfg.filterSpeechVoices;
+  if (geoipSelect) {
+    geoipSelect.value = cfg.geoipProvider ?? DEFAULT_GEOIP_PROVIDER;
+    syncValueRow(geoipSelect);
+  }
 
   const rowValue = document.getElementById("proxyRoutingRowValue");
   if (rowValue) {
@@ -240,6 +263,12 @@ async function saveAndSyncFromForm(): Promise<void> {
   const filterSpeechVoices =
     (document.getElementById("proxyFilterSpeechToggle") as HTMLInputElement | null)?.checked ??
     true;
+  const rawGeoip = (document.getElementById("proxyGeoipProviderSelect") as HTMLSelectElement | null)
+    ?.value;
+  const geoipProvider: GeoIpProvider =
+    rawGeoip === "ipinfo" || rawGeoip === "geojs" || rawGeoip === "freeipapi" || rawGeoip === "auto"
+      ? rawGeoip
+      : DEFAULT_GEOIP_PROVIDER;
 
   if (saveBtn) saveBtn.disabled = true;
   if (statusEl) {
@@ -260,6 +289,7 @@ async function saveAndSyncFromForm(): Promise<void> {
           bypassDirect,
           bypassWebrtcOnDirect,
           filterSpeechVoices,
+          geoipProvider,
         },
       },
     })) as { success?: boolean; status?: ProxyRoutingStatusResponse; error?: string };
@@ -397,7 +427,9 @@ function buildNodeCard(node: NodeLocationEntry, status: ProxyRoutingStatusRespon
 
   const badgeText =
     node.source === "probed"
-      ? "Exact IP"
+      ? node.geoipProvider
+        ? `Exact IP · ${node.geoipProvider}`
+        : "Exact IP"
       : node.source === "manual"
         ? "Manual"
         : node.multiTimezoneCountry

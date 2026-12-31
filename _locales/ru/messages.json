@@ -1564,5 +1564,20 @@
   "details_consistencyAudit": {
     "message": "Signal Consistency Audit",
     "description": "Heading for the cross-signal consistency audit card in Details."
+  },
+  "proxyRouting_geoipProvider": {
+    "message": "Источник GeoIP выходного IP"
+  },
+  "proxyRouting_geoip_ipinfo": {
+    "message": "ipinfo.io (По умолчанию)"
+  },
+  "proxyRouting_geoip_geojs": {
+    "message": "geojs.io"
+  },
+  "proxyRouting_geoip_freeipapi": {
+    "message": "freeipapi.com"
+  },
+  "proxyRouting_geoip_auto": {
+    "message": "Автовыбор (Самый быстрый)"
   }
 }

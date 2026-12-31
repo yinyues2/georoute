@@ -29,8 +29,8 @@ GeoRoute reads your live split-tunnel routing decisions and keeps **every browse
 
 1. Go to the [**GitHub Releases**](https://github.com/yinyues2/georoute/releases) page.
 2. Download the ZIP for your browser and unzip it:
-   - **Chrome / Edge / Brave / Arc:** `georoute-chromium-v2.4.0.zip` (latest release)
-   - **Firefox:** `georoute-firefox-v2.4.0.zip` (latest release)
+   - **Chrome / Edge / Brave / Arc:** `georoute-chromium-v2.5.0.zip` (latest release)
+   - **Firefox:** `georoute-firefox-v2.5.0.zip` (latest release)
 
 ### Step 2: Load It in Your Browser
 
@@ -63,14 +63,14 @@ GeoRoute reads your live split-tunnel routing decisions and keeps **every browse
 
 **95% of users never need any script or Node.js.** GeoRoute works completely standalone right out of the box.
 
-| Capability                                                    | Standalone Extension Mode (Default)                        | With Optional Companion Bridge                               |
-| :------------------------------------------------------------ | :--------------------------------------------------------- | :----------------------------------------------------------- |
-| **External scripts / Node.js needed?**                        | **None (0 scripts)**                                       | Optional single-file JS (`node companion/mihomo-bridge.mjs`) |
-| Live Clash / Mihomo split-tunnel following                    | Yes (`ws:///connections` + `/rules` + `/proxies`)          | Yes                                                          |
-| `DIRECT` domestic/LAN auto-bypass                             | Yes (built-in rules + live connection detection)           | Yes (100% exact local `ruleset/*.yaml` pre-matching)         |
-| Single-timezone regions (`HK/JP/SG/TW/KR/UK/DE/FR/NL…`)       | Automatic                                                  | Automatic                                                    |
-| City-named multi-timezone nodes (`LAX/NYC/SJC/Seattle…`)      | Automatic                                                  | Automatic                                                    |
-| Unnamed multi-timezone nodes (e.g. `US-Node-01` with no city) | Click **Set City** once in Settings UI (saved permanently) | Automatic real exit-IP city & timezone probing               |
+| Capability                                                    | Standalone Extension Mode (Default)                        | With Optional Companion Bridge                                                                                                 |
+| :------------------------------------------------------------ | :--------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------- |
+| **External scripts / Node.js needed?**                        | **None (0 scripts)**                                       | Optional single-file JS (`node companion/mihomo-bridge.mjs`)                                                                   |
+| Live Clash / Mihomo split-tunnel following                    | Yes (`ws:///connections` + `/rules` + `/proxies`)          | Yes                                                                                                                            |
+| `DIRECT` domestic/LAN auto-bypass                             | Yes (built-in rules + live connection detection)           | Yes (100% exact local `ruleset/*.yaml` pre-matching)                                                                           |
+| Single-timezone regions (`HK/JP/SG/TW/KR/UK/DE/FR/NL…`)       | Automatic                                                  | Automatic                                                                                                                      |
+| City-named multi-timezone nodes (`LAX/NYC/SJC/Seattle…`)      | Automatic                                                  | Automatic                                                                                                                      |
+| Unnamed multi-timezone nodes (e.g. `US-Node-01` with no city) | Click **Set City** once in Settings UI (saved permanently) | Automatic exit-IP probing with selectable GeoIP source (`ipinfo.io` default for cross-device consistency, or `Auto (Fastest)`) |
 
 > **Why Companion Bridge is optional & transparent:** Everyday users can stay in **Standalone Mode** with zero scripts. Power users who want automated exit-IP probing and exact local ruleset pre-matching can audit [`companion/mihomo-bridge.mjs`](companion/mihomo-bridge.mjs) (a single zero-dependency plain JS file) and optionally run it manually (`node companion/mihomo-bridge.mjs`), via [`companion/start-bridge-windows.cmd`](companion/start-bridge-windows.cmd), or as a silent headless Windows logon task via [`companion/install-windows-autostart.ps1`](companion/install-windows-autostart.ps1). See [`companion/README.md`](companion/README.md).
 
@@ -84,7 +84,8 @@ GeoRoute reads your live split-tunnel routing decisions and keeps **every browse
 4. **SpeechSynthesis Voice Alignment** — Filters `speechSynthesis.getVoices()` to real native OS voices matching the active spoofed locale (no fake WebIDL objects, no conflicting native language packs).
 5. **Per-Tab `Accept-Language` Isolation** — Sends locale-matched `Accept-Language` HTTP headers per proxied tab while leaving `DIRECT` tabs untouched.
 6. **Per-Site WebRTC Hygiene** — Blocks WebRTC local IP leaks on proxied tabs while letting bypassed `DIRECT` tabs keep native WebRTC if enabled.
-7. **Built-In 6-Axis Consistency Auditor** — Open **Details → Signal Consistency Audit** to verify route, exit-IP precision, timezone, language/`Accept-Language`, speech voices, CDP status, and WebRTC at a glance — with one-click fixes.
+7. **Selectable Exit-IP GeoIP Source (`ipinfo.io` Default / `Auto (Fastest)`)** — Choose a deterministic GeoIP database (`ipinfo.io` by default, `geojs.io`, or `freeipapi.com`) so multiple computers probing the same exit IP resolve **identical coordinates** without race-induced drift (with automatic proxy retry and deterministic fallback if the primary source is unreachable), or switch to **Auto (Fastest)** to race the fastest reliable GeoIP databases concurrently. Switching sources automatically invalidates mismatched cache entries and re-probes active nodes.
+8. **Built-In 6-Axis Consistency Auditor** — Open **Details → Signal Consistency Audit** to verify route, exit-IP precision, timezone, language/`Accept-Language`, speech voices, CDP status, and WebRTC at a glance — with one-click fixes.
 
 ---
 
@@ -98,6 +99,9 @@ Yes! Open the **Sites** tab while visiting that website, click the **This site**
 
 **Q: Does GeoRoute touch my Clash routing rules or proxy traffic?**  
 No. GeoRoute only reads routing state from your local Clash/Mihomo controller so your browser's reported geolocation/timezone/language matches where your traffic is already going.
+
+**Q: How do I make two computers get the exact same coordinates for the same exit node?**  
+Keep **Settings → Split-Tunnel Proxy → Exit-IP GeoIP Source** on the default **`ipinfo.io (Default)`** (or any single fixed provider) on both machines and click **Probe All Exit IPs**. Because fixed-source mode queries the same database deterministically instead of racing multiple GeoIP vendors, both devices resolve identical coordinates down to the last decimal.
 
 ---
 
