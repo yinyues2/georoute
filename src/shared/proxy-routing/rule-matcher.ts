@@ -24,13 +24,38 @@ import type {
 
 const BUILTIN_DIRECT_NAMES = new Set(["DIRECT", "PASS"]);
 const BUILTIN_REJECT_NAMES = new Set(["REJECT", "REJECT-DROP"]);
-const GROUP_TYPES = new Set([
-  "Selector",
-  "URLTest",
-  "Fallback",
-  "LoadBalance",
-  "Relay",
-  "Smart",
+const GROUP_TYPES = new Set(["Selector", "URLTest", "Fallback", "LoadBalance", "Relay", "Smart"]);
+const DYNAMIC_GROUP_TYPES = new Set(["Smart", "LoadBalance"]);
+/**
+ * Placeholder `now` string emitted by vernesong/mihomo Smart groups when
+ * `fixed` is empty (auto LightGBM/ASN selection active). Never a real proxy node.
+ */
+const SMART_AUTO_SENTINEL_RE = /^smart\s*[-–—]\s*select$/i;
+
+/** Common two-part public suffixes so sibling subdomain Smart affinity stays accurate. */
+const TWO_PART_PUBLIC_SUFFIXES = new Set([
+  "co.uk",
+  "org.uk",
+  "gov.uk",
+  "ac.uk",
+  "co.jp",
+  "ne.jp",
+  "or.jp",
+  "ac.jp",
+  "com.cn",
+  "net.cn",
+  "org.cn",
+  "gov.cn",
+  "com.hk",
+  "com.tw",
+  "org.tw",
+  "com.au",
+  "net.au",
+  "org.au",
+  "co.kr",
+  "com.sg",
+  "com.br",
+  "com.mx",
 ]);
 
 /** Normalize a hostname from URL or Mihomo metadata to lowercase ASCII without port/dot. */
@@ -105,14 +130,152 @@ export function isProxyGroupType(type: string): boolean {
   return GROUP_TYPES.has(type);
 }
 
+export function isDynamicGroupType(type: string): boolean {
+  return DYNAMIC_GROUP_TYPES.has(type);
+}
+
+/** True for placeholder values such as vernesong/mihomo's `"Smart - Select"`. */
+export function isSmartAutoSentinel(name: string | undefined | null): boolean {
+  if (!name || typeof name !== "string") return false;
+  return SMART_AUTO_SENTINEL_RE.test(name.trim());
+}
+
+/** Result of dereferencing a Mihomo policy group chain. */
+export interface LeafProxyResolution {
+  leafNode: string;
+  isDirect: boolean;
+  isReject: boolean;
+  /** True when traversal hit an unfixed Smart or LoadBalance group. */
+  isDynamic?: boolean;
+  /** Name of the unfixed dynamic group (e.g. "United States", "Japan"). */
+  dynamicGroup?: string;
+  /** Type of the unfixed dynamic group ("Smart" | "LoadBalance"). */
+  dynamicGroupType?: string;
+  /** Reachable concrete leaf nodes inside `dynamicGroup` (in declaration order). */
+  candidateLeaves?: string[];
+  /** True if DIRECT/COMPATIBLE is among the dynamic group's reachable members. */
+  dynamicHasDirect?: boolean;
+  /** True if REJECT is among the dynamic group's reachable members. */
+  dynamicHasReject?: boolean;
+}
+
+/**
+ * Return the concrete next hop for a policy group when it has a deterministic
+ * selection, or `null` when it is an unfixed dynamic group (`Smart` / `LoadBalance`).
+ */
+function getDeterministicGroupTarget(
+  entry: MihomoProxyInfo,
+  proxies: Readonly<Record<string, MihomoProxyInfo>>
+): string | null {
+  if (!isProxyGroupType(entry.type)) return null;
+
+  if (isDynamicGroupType(entry.type)) {
+    // 1. Explicit manual pin on Mihomo Smart groups (`fixed` field)
+    const fixed = typeof entry.fixed === "string" ? entry.fixed.trim() : "";
+    if (fixed && !isSmartAutoSentinel(fixed)) {
+      return fixed;
+    }
+    // 2. Non-sentinel concrete `now` pointing to an actual proxy/builtin target
+    const now = typeof entry.now === "string" ? entry.now.trim() : "";
+    if (
+      now &&
+      !isSmartAutoSentinel(now) &&
+      (isDirectTarget(now) ||
+        isRejectTarget(now) ||
+        now.toUpperCase() === "COMPATIBLE" ||
+        now in proxies ||
+        (Array.isArray(entry.all) && entry.all.includes(now)))
+    ) {
+      return now;
+    }
+    // Unfixed Smart ("Smart - Select" / "") or LoadBalance ("")
+    return null;
+  }
+
+  const now = typeof entry.now === "string" ? entry.now.trim() : "";
+  return now || null;
+}
+
+/**
+ * Recursively collect all reachable concrete leaf proxy names under a group
+ * (following deterministic subgroups and expanding unfixed dynamic subgroups).
+ */
+export function collectGroupCandidateLeaves(
+  groupName: string,
+  proxies: Readonly<Record<string, MihomoProxyInfo>>
+): { leaves: string[]; hasDirect: boolean; hasReject: boolean } {
+  const leaves: string[] = [];
+  const seenLeaves = new Set<string>();
+  const visitedGroups = new Set<string>();
+  let hasDirect = false;
+  let hasReject = false;
+
+  const walk = (name: string, depth: number): void => {
+    if (!name || depth > 16 || name === "GeoSpoof-Probe" || isSmartAutoSentinel(name)) return;
+    if (isDirectTarget(name) || name.toUpperCase() === "COMPATIBLE") {
+      hasDirect = true;
+      return;
+    }
+    if (isRejectTarget(name)) {
+      hasReject = true;
+      return;
+    }
+
+    const entry = proxies[name];
+    if (!entry || !isProxyGroupType(entry.type)) {
+      if (!seenLeaves.has(name)) {
+        seenLeaves.add(name);
+        leaves.push(name);
+      }
+      return;
+    }
+
+    if (visitedGroups.has(name)) return;
+    visitedGroups.add(name);
+
+    const deterministicNext = getDeterministicGroupTarget(entry, proxies);
+    if (deterministicNext) {
+      walk(deterministicNext, depth + 1);
+      return;
+    }
+
+    if (Array.isArray(entry.all)) {
+      for (const member of entry.all) {
+        walk(member, depth + 1);
+      }
+    }
+  };
+
+  walk(groupName, 0);
+  return { leaves, hasDirect, hasReject };
+}
+
+function pickRepresentativeLeaf(
+  leaves: readonly string[],
+  proxies: Readonly<Record<string, MihomoProxyInfo>>,
+  preferCandidate?: (candidates: readonly string[]) => string | null
+): string {
+  if (leaves.length === 0) return "";
+  if (preferCandidate) {
+    const preferred = preferCandidate(leaves);
+    if (preferred && leaves.includes(preferred)) {
+      return preferred;
+    }
+  }
+  const alive = leaves.find((leaf) => proxies[leaf]?.alive !== false);
+  return alive ?? leaves[0];
+}
+
 /**
  * Recursively dereference a policy group name to its current final leaf node.
- * Guards against cycles and handles DIRECT / REJECT / COMPATIBLE cleanly.
+ * Guards against cycles, handles DIRECT / REJECT / COMPATIBLE cleanly, and
+ * detects unfixed Mihomo Smart / LoadBalance groups without returning the
+ * `"Smart - Select"` sentinel string.
  */
 export function resolveLeafProxy(
   target: string,
   proxies: Readonly<Record<string, MihomoProxyInfo>>
-): { leafNode: string; isDirect: boolean; isReject: boolean } {
+): LeafProxyResolution {
   let current = target;
   const visited = new Set<string>();
 
@@ -132,10 +295,60 @@ export function resolveLeafProxy(
     visited.add(current);
 
     const entry = proxies[current];
-    if (!entry || !entry.now || !isProxyGroupType(entry.type)) {
+    if (!entry || !isProxyGroupType(entry.type)) {
       return { leafNode: current, isDirect: false, isReject: false };
     }
-    current = entry.now;
+
+    const deterministicNext = getDeterministicGroupTarget(entry, proxies);
+    if (deterministicNext) {
+      current = deterministicNext;
+      continue;
+    }
+
+    if (isDynamicGroupType(entry.type)) {
+      const { leaves, hasDirect, hasReject } = collectGroupCandidateLeaves(current, proxies);
+      const representative = pickRepresentativeLeaf(leaves, proxies);
+      if (!representative && hasDirect) {
+        return {
+          leafNode: "DIRECT",
+          isDirect: true,
+          isReject: false,
+          isDynamic: true,
+          dynamicGroup: current,
+          dynamicGroupType: entry.type,
+          candidateLeaves: [],
+          dynamicHasDirect: true,
+          dynamicHasReject: hasReject,
+        };
+      }
+      if (!representative && hasReject) {
+        return {
+          leafNode: "REJECT",
+          isDirect: false,
+          isReject: true,
+          isDynamic: true,
+          dynamicGroup: current,
+          dynamicGroupType: entry.type,
+          candidateLeaves: [],
+          dynamicHasDirect: false,
+          dynamicHasReject: true,
+        };
+      }
+      return {
+        leafNode: representative || current,
+        isDirect: false,
+        isReject: false,
+        isDynamic: true,
+        dynamicGroup: current,
+        dynamicGroupType: entry.type,
+        candidateLeaves: leaves,
+        dynamicHasDirect: hasDirect,
+        dynamicHasReject: hasReject,
+      };
+    }
+
+    // Deterministic group with empty `now` (e.g. empty subscription)
+    return { leafNode: current, isDirect: false, isReject: false };
   }
 
   return {
@@ -143,6 +356,101 @@ export function resolveLeafProxy(
     isDirect: isDirectTarget(current),
     isReject: isRejectTarget(current),
   };
+}
+
+/** Extract an approximate registrable site key (eTLD+1) for Smart domain affinity. */
+function extractSiteKey(hostname: string): string {
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname) || hostname.includes(":")) {
+    return hostname;
+  }
+  const labels = hostname.split(".").filter(Boolean);
+  if (labels.length <= 2) return hostname;
+  const lastTwo = `${labels[labels.length - 2]}.${labels[labels.length - 1]}`;
+  if (TWO_PART_PUBLIC_SUFFIXES.has(lastTwo) && labels.length >= 3) {
+    return `${labels[labels.length - 3]}.${lastTwo}`;
+  }
+  return lastTwo;
+}
+
+/** Check whether an observed live route is still reachable under a dynamic group. */
+function isObservedValidForDynamic(
+  observed: ObservedHostRoute,
+  fresh: LeafProxyResolution
+): boolean {
+  if (observed.isDirect) return fresh.dynamicHasDirect === true;
+  if (observed.isReject) return fresh.dynamicHasReject === true;
+  if (!observed.leafNode || isSmartAutoSentinel(observed.leafNode)) return false;
+  if (!(fresh.candidateLeaves ?? []).includes(observed.leafNode)) return false;
+  if (
+    Array.isArray(observed.chains) &&
+    observed.chains.length > 1 &&
+    fresh.dynamicGroup &&
+    !observed.chains.includes(fresh.dynamicGroup)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Predict the best concrete leaf node for an unfixed Smart/LoadBalance group
+ * before `ws:///connections` observes the exact hostname:
+ *   1. Most recent observed sibling-domain route through this same dynamic group
+ *      (matches Mihomo Smart's eTLD+1 / ASN stickiness)
+ *   2. Most recent observed route through this same dynamic group
+ *   3. Caller's preferred candidate (e.g. already-probed or manually overridden alive node)
+ *   4. First alive candidate leaf in `fresh.candidateLeaves`
+ */
+function predictDynamicRouteLeaf(args: {
+  hostname: string;
+  fresh: LeafProxyResolution;
+  proxies: Readonly<Record<string, MihomoProxyInfo>>;
+  observedRoutes: ReadonlyMap<string, ObservedHostRoute>;
+  observedTtlMs: number;
+  nowMs: number;
+  preferCandidate?: (candidates: readonly string[]) => string | null;
+}): string {
+  const { hostname, fresh, proxies, observedRoutes, observedTtlMs, nowMs, preferCandidate } = args;
+  const candidates = fresh.candidateLeaves ?? [];
+  if (candidates.length === 0) return fresh.leafNode;
+
+  const candidateSet = new Set(candidates);
+  const hostSiteKey = extractSiteKey(hostname);
+  const cutoff = nowMs - observedTtlMs;
+
+  let bestSiblingLeaf: string | null = null;
+  let bestSiblingAt = -1;
+  let bestGroupLeaf: string | null = null;
+  let bestGroupAt = -1;
+
+  for (const obs of observedRoutes.values()) {
+    if (obs.updatedAt < cutoff) continue;
+    if (obs.isDirect || obs.isReject || !obs.leafNode || isSmartAutoSentinel(obs.leafNode)) {
+      continue;
+    }
+    if (!candidateSet.has(obs.leafNode)) continue;
+    if (
+      Array.isArray(obs.chains) &&
+      obs.chains.length > 1 &&
+      fresh.dynamicGroup &&
+      !obs.chains.includes(fresh.dynamicGroup)
+    ) {
+      continue;
+    }
+
+    if (obs.updatedAt >= bestGroupAt) {
+      bestGroupAt = obs.updatedAt;
+      bestGroupLeaf = obs.leafNode;
+    }
+    if (extractSiteKey(obs.host) === hostSiteKey && obs.updatedAt >= bestSiblingAt) {
+      bestSiblingAt = obs.updatedAt;
+      bestSiblingLeaf = obs.leafNode;
+    }
+  }
+
+  if (bestSiblingLeaf) return bestSiblingLeaf;
+  if (bestGroupLeaf) return bestGroupLeaf;
+  return pickRepresentativeLeaf(candidates, proxies, preferCandidate) || fresh.leafNode;
 }
 
 /**
@@ -231,10 +539,7 @@ const CN_DIRECT_DOMAINS = [
   "12306.cn",
 ];
 
-const RULESET_FALLBACK_HINTS: Record<
-  string,
-  { geosites?: string[]; suffixes?: string[] }
-> = {
+const RULESET_FALLBACK_HINTS: Record<string, { geosites?: string[]; suffixes?: string[] }> = {
   geositecn: { geosites: ["geosite:cn"], suffixes: CN_DIRECT_DOMAINS },
   direct_domain: { geosites: ["geosite:cn"], suffixes: CN_DIRECT_DOMAINS },
   chinadns_domain: { geosites: ["geosite:cn"], suffixes: CN_DIRECT_DOMAINS },
@@ -286,7 +591,17 @@ const RULESET_FALLBACK_HINTS: Record<
   },
   google: {
     geosites: ["geosite:google"],
-    suffixes: ["google.com", "googleapis.com", "gstatic.com", "googleusercontent.com", "gmail.com", "youtube.com", "youtu.be", "ytimg.com", "googlevideo.com"],
+    suffixes: [
+      "google.com",
+      "googleapis.com",
+      "gstatic.com",
+      "googleusercontent.com",
+      "gmail.com",
+      "youtube.com",
+      "youtu.be",
+      "ytimg.com",
+      "googlevideo.com",
+    ],
   },
   youtube: {
     geosites: ["geosite:youtube"],
@@ -294,7 +609,15 @@ const RULESET_FALLBACK_HINTS: Record<
   },
   meta: {
     geosites: ["geosite:meta", "geosite:facebook", "geosite:instagram"],
-    suffixes: ["facebook.com", "fb.com", "instagram.com", "threads.net", "whatsapp.com", "meta.com", "meta.ai"],
+    suffixes: [
+      "facebook.com",
+      "fb.com",
+      "instagram.com",
+      "threads.net",
+      "whatsapp.com",
+      "meta.com",
+      "meta.ai",
+    ],
   },
   instagram: {
     geosites: ["geosite:instagram"],
@@ -467,6 +790,13 @@ export function evaluateMihomoRules(
         isReject: resolved.isReject,
         leafNode: resolved.leafNode,
         proxyGroup: rule.proxy,
+        ...(resolved.isDynamic
+          ? {
+              dynamicGroup: resolved.dynamicGroup,
+              dynamicGroupType: resolved.dynamicGroupType,
+              isDynamicPrediction: true,
+            }
+          : {}),
         rule: type,
         rulePayload: payload,
         source: "rule",
@@ -479,7 +809,8 @@ export function evaluateMihomoRules(
 
 /**
  * Master route resolver combining Mihomo mode, live observed connections (with
- * instant policy-group switch remapping), and pre-navigation rule evaluation.
+ * instant policy-group switch remapping & Smart/LoadBalance per-host retention),
+ * and pre-navigation rule evaluation.
  */
 export function resolveRouteForHost(args: {
   hostname: string;
@@ -489,6 +820,8 @@ export function resolveRouteForHost(args: {
   ruleSets: ReadonlyMap<string, CompiledRuleSet>;
   observedRoutes: ReadonlyMap<string, ObservedHostRoute>;
   siteGroups?: SiteGroupLookup;
+  /** Optional tie-breaker for dynamic Smart/LoadBalance candidate prediction. */
+  preferCandidate?: (candidates: readonly string[]) => string | null;
   /** Maximum age for observed route entries (default 30 minutes). */
   observedTtlMs?: number;
   nowMs?: number;
@@ -501,6 +834,7 @@ export function resolveRouteForHost(args: {
     ruleSets,
     observedRoutes,
     siteGroups = NO_SITE_GROUPS,
+    preferCandidate,
     observedTtlMs = 30 * 60 * 1000,
     nowMs = Date.now(),
   } = args;
@@ -531,8 +865,51 @@ export function resolveRouteForHost(args: {
     };
   }
 
+  const observed = observedRoutes.get(hostname);
+  const freshObserved =
+    observed && nowMs - observed.updatedAt <= observedTtlMs ? observed : undefined;
+
   if (mode === "global") {
     const resolved = resolveLeafProxy("GLOBAL", proxies);
+    if (resolved.isDynamic) {
+      if (freshObserved && isObservedValidForDynamic(freshObserved, resolved)) {
+        return {
+          matched: true,
+          isDirect: freshObserved.isDirect,
+          isReject: freshObserved.isReject,
+          leafNode: freshObserved.leafNode,
+          proxyGroup: "GLOBAL",
+          dynamicGroup: resolved.dynamicGroup,
+          dynamicGroupType: resolved.dynamicGroupType,
+          isDynamicPrediction: false,
+          rule: "Mode",
+          rulePayload: "global",
+          source: "global",
+        };
+      }
+      const predicted = predictDynamicRouteLeaf({
+        hostname,
+        fresh: resolved,
+        proxies,
+        observedRoutes,
+        observedTtlMs,
+        nowMs,
+        preferCandidate,
+      });
+      return {
+        matched: true,
+        isDirect: resolved.isDirect,
+        isReject: resolved.isReject,
+        leafNode: predicted,
+        proxyGroup: "GLOBAL",
+        dynamicGroup: resolved.dynamicGroup,
+        dynamicGroupType: resolved.dynamicGroupType,
+        isDynamicPrediction: true,
+        rule: "Mode",
+        rulePayload: "global",
+        source: "global",
+      };
+    }
     return {
       matched: true,
       isDirect: resolved.isDirect,
@@ -547,45 +924,108 @@ export function resolveRouteForHost(args: {
 
   // Rule mode:
   // 1. Check live observed route from Mihomo /connections (captures GeoIP, IPCIDR,
-  //    exact RuleSet matches, etc.). If the policy group it matched was since
-  //    switched to another node by the user, dynamically remap to the group's
-  //    NEW leaf node immediately!
-  const observed = observedRoutes.get(hostname);
-  if (observed && nowMs - observed.updatedAt <= observedTtlMs) {
-    // Re-evaluate switchable policy groups FIRST against current `proxies`
-    // snapshot so switching a group between DIRECT and a proxy node (or between
-    // two nodes) in Clash Verge updates every cached host immediately!
+  //    exact RuleSet matches, and per-host Smart/LoadBalance leaf selections).
+  //    - If the matched group is deterministic (Selector/URLTest/Fallback/fixed Smart),
+  //      immediately remap to its current leaf so manual switches take effect instantly.
+  //    - If the matched group traverses an unfixed Smart/LoadBalance group, preserve
+  //      the host's live observed leaf while it remains reachable in that dynamic group,
+  //      and remap cleanly if the user switched the outer group to a different region/group.
+  if (freshObserved) {
     if (
-      observed.proxyGroup &&
-      !isDirectTarget(observed.proxyGroup) &&
-      !isRejectTarget(observed.proxyGroup) &&
-      proxies[observed.proxyGroup]
+      freshObserved.proxyGroup &&
+      !isDirectTarget(freshObserved.proxyGroup) &&
+      !isRejectTarget(freshObserved.proxyGroup) &&
+      proxies[freshObserved.proxyGroup]
     ) {
-      const fresh = resolveLeafProxy(observed.proxyGroup, proxies);
+      const fresh = resolveLeafProxy(freshObserved.proxyGroup, proxies);
+      if (fresh.isDynamic) {
+        if (isObservedValidForDynamic(freshObserved, fresh)) {
+          return {
+            matched: true,
+            isDirect: freshObserved.isDirect,
+            isReject: freshObserved.isReject,
+            leafNode: freshObserved.leafNode,
+            proxyGroup: freshObserved.proxyGroup,
+            dynamicGroup: fresh.dynamicGroup,
+            dynamicGroupType: fresh.dynamicGroupType,
+            isDynamicPrediction: false,
+            rule: freshObserved.rule,
+            rulePayload: freshObserved.rulePayload,
+            source: "observed",
+          };
+        }
+        const predicted = predictDynamicRouteLeaf({
+          hostname,
+          fresh,
+          proxies,
+          observedRoutes,
+          observedTtlMs,
+          nowMs,
+          preferCandidate,
+        });
+        return {
+          matched: true,
+          isDirect: fresh.isDirect,
+          isReject: fresh.isReject,
+          leafNode: predicted,
+          proxyGroup: freshObserved.proxyGroup,
+          dynamicGroup: fresh.dynamicGroup,
+          dynamicGroupType: fresh.dynamicGroupType,
+          isDynamicPrediction: true,
+          rule: freshObserved.rule,
+          rulePayload: freshObserved.rulePayload,
+          source: "observed",
+        };
+      }
+
       return {
         matched: true,
         isDirect: fresh.isDirect,
         isReject: fresh.isReject,
         leafNode: fresh.leafNode,
-        proxyGroup: observed.proxyGroup,
-        rule: observed.rule,
-        rulePayload: observed.rulePayload,
+        proxyGroup: freshObserved.proxyGroup,
+        rule: freshObserved.rule,
+        rulePayload: freshObserved.rulePayload,
         source: "observed",
       };
     }
 
-    return {
-      matched: true,
-      isDirect: observed.isDirect,
-      isReject: observed.isReject,
-      leafNode: observed.leafNode,
-      proxyGroup: observed.proxyGroup,
-      rule: observed.rule,
-      rulePayload: observed.rulePayload,
-      source: "observed",
-    };
+    if (!isSmartAutoSentinel(freshObserved.leafNode)) {
+      return {
+        matched: true,
+        isDirect: freshObserved.isDirect,
+        isReject: freshObserved.isReject,
+        leafNode: freshObserved.leafNode,
+        proxyGroup: freshObserved.proxyGroup,
+        rule: freshObserved.rule,
+        rulePayload: freshObserved.rulePayload,
+        source: "observed",
+      };
+    }
   }
 
   // 2. Pre-navigation rule evaluation (zero cold-start race!)
-  return evaluateMihomoRules(hostname, rules, proxies, ruleSets, siteGroups);
+  const ruleRoute = evaluateMihomoRules(hostname, rules, proxies, ruleSets, siteGroups);
+  if (ruleRoute && ruleRoute.isDynamicPrediction && ruleRoute.proxyGroup) {
+    const fresh = resolveLeafProxy(ruleRoute.proxyGroup, proxies);
+    if (fresh.isDynamic) {
+      const predicted = predictDynamicRouteLeaf({
+        hostname,
+        fresh,
+        proxies,
+        observedRoutes,
+        observedTtlMs,
+        nowMs,
+        preferCandidate,
+      });
+      return {
+        ...ruleRoute,
+        leafNode: predicted,
+        dynamicGroup: fresh.dynamicGroup,
+        dynamicGroupType: fresh.dynamicGroupType,
+        isDynamicPrediction: true,
+      };
+    }
+  }
+  return ruleRoute;
 }

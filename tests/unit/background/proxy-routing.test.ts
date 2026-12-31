@@ -3,15 +3,22 @@ import { DEFAULT_SETTINGS, type Settings } from "@/shared/types/settings";
 import {
   _resetProxyRoutingStateForTest,
   buildTabRoutingInsight,
+  getProxyRoutingStatus,
   handleConnectionsFrame,
   pollProxyTopologyIfStale,
+  probeProxyNode,
   setProxyRoutingChangeHandler,
   syncProxyRouting,
 } from "@/background/proxy-routing";
 import { buildPagePayload } from "@/background/page-payload";
 import { buildFullEngineOverridesForTab } from "@/background/debugger-spoof";
 import { planAcceptLanguageRules, resolveAcceptLanguageFor } from "@/background/accept-language";
-import { holdTab, revertAndDetachTab, TabSessionTracker, type DebuggerLike } from "@/background/debugger-sessions";
+import {
+  holdTab,
+  revertAndDetachTab,
+  TabSessionTracker,
+  type DebuggerLike,
+} from "@/background/debugger-sessions";
 
 function makeProxySettings(overrides: Partial<Settings> = {}): Settings {
   return {
@@ -203,9 +210,9 @@ describe("split-tunnel proxy routing end-to-end integration", () => {
     expect(dnrPlan.flatMap((r) => ("tabIds" in r.condition ? r.condition.tabIds : []))).toEqual(
       expect.arrayContaining([1, 2])
     );
-    expect(dnrPlan.flatMap((r) => ("tabIds" in r.condition ? r.condition.tabIds : []))).not.toContain(
-      3
-    );
+    expect(
+      dnrPlan.flatMap((r) => ("tabIds" in r.condition ? r.condition.tabIds : []))
+    ).not.toContain(3);
   });
 
   test("live ws:///connections frame captures GEOIP/sniffHost routes for domains outside rule-sets", async () => {
@@ -367,5 +374,267 @@ describe("split-tunnel proxy routing end-to-end integration", () => {
     const resumedPayload = await buildPagePayload(settings, "https://chatgpt.com/");
     expect(resumedPayload.enabled).toBe(true);
     expect(resumedPayload.timezone?.identifier).toBe("Asia/Tokyo");
+  });
+
+  test("adapts Clash Verge / vernesong mihomo Smart mode end-to-end (bridge cache, live multi-socket dedup, active nodes, pin/unpin)", async () => {
+    let usFixed = "";
+    const smartFetch = vi.fn((input: string | URL) => {
+      const url = String(input);
+      if (url.endsWith("/version")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ version: "alpha-smart-1348c4d", meta: true }), {
+            status: 200,
+          })
+        );
+      }
+      if (url.endsWith("/configs")) {
+        return Promise.resolve(new Response(JSON.stringify({ mode: "rule" }), { status: 200 }));
+      }
+      if (url.endsWith("/proxies")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              proxies: {
+                AI: { name: "AI", type: "Selector", now: "United States" },
+                Google: { name: "Google", type: "Selector", now: "United States" },
+                Telegram: { name: "Telegram", type: "Selector", now: "United States" },
+                Final: { name: "Final", type: "Selector", now: "Hong Kong" },
+                "Hong Kong": { name: "Hong Kong", type: "Selector", now: "🇭🇰 HK-Edge-01" },
+                "United States": {
+                  name: "United States",
+                  type: "Smart",
+                  now: usFixed || "Smart - Select",
+                  fixed: usFixed,
+                  all: ["🇺🇸 US-Home-01", "🇺🇸 US-Home-02", "🇺🇸 US-Home-03"],
+                },
+                Japan: {
+                  name: "Japan",
+                  type: "Smart",
+                  now: "Smart - Select",
+                  fixed: "",
+                  all: ["🇯🇵 JP-Transit-01", "🇯🇵 JP-Transit-02"],
+                },
+                "🇺🇸 US-Home-01": {
+                  name: "🇺🇸 US-Home-01",
+                  type: "Shadowsocks",
+                  alive: true,
+                },
+                "🇺🇸 US-Home-02": {
+                  name: "🇺🇸 US-Home-02",
+                  type: "AnyTLS",
+                  alive: true,
+                },
+                "🇺🇸 US-Home-03": {
+                  name: "🇺🇸 US-Home-03",
+                  type: "AnyTLS",
+                  alive: true,
+                },
+                "🇯🇵 JP-Transit-01": { name: "🇯🇵 JP-Transit-01", type: "Shadowsocks", alive: true },
+                "🇯🇵 JP-Transit-02": { name: "🇯🇵 JP-Transit-02", type: "Snell", alive: true },
+                "🇭🇰 HK-Edge-01": { name: "🇭🇰 HK-Edge-01", type: "Shadowsocks", alive: true },
+              },
+            }),
+            { status: 200 }
+          )
+        );
+      }
+      if (url.endsWith("/rules")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              rules: [
+                { type: "RuleSet", payload: "Google", proxy: "Google" },
+                { type: "RuleSet", payload: "Telegram", proxy: "Telegram" },
+                { type: "RuleSet", payload: "JP", proxy: "Japan" },
+                { type: "Match", payload: "", proxy: "Final" },
+              ],
+            }),
+            { status: 200 }
+          )
+        );
+      }
+      if (url.endsWith("/health")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ ok: true, ruleSetCount: 2, probeReady: true }), {
+            status: 200,
+          })
+        );
+      }
+      if (url.endsWith("/rulesets")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ruleSets: [
+                {
+                  name: "Google",
+                  behavior: "classical",
+                  exactDomains: [],
+                  suffixDomains: ["google.com"],
+                  keywords: [],
+                  ruleCount: 1,
+                },
+                {
+                  name: "Telegram",
+                  behavior: "classical",
+                  exactDomains: [],
+                  suffixDomains: ["telegram.org"],
+                  keywords: [],
+                  ruleCount: 1,
+                },
+              ],
+            }),
+            { status: 200 }
+          )
+        );
+      }
+      if (url.endsWith("/probe-cache")) {
+        const now = Date.now();
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ok: true,
+              cache: {
+                "🇺🇸 US-Home-02": {
+                  ip: "198.51.100.42",
+                  latitude: 33.6829,
+                  longitude: -117.8298,
+                  city: "Irvine",
+                  country: "US",
+                  countryCode: "US",
+                  timezone: "America/Los_Angeles",
+                  updatedAt: now,
+                },
+                "🇺🇸 US-Home-03": {
+                  ip: "198.51.100.42",
+                  latitude: 33.6829,
+                  longitude: -117.8298,
+                  city: "Irvine",
+                  country: "US",
+                  countryCode: "US",
+                  timezone: "America/Los_Angeles",
+                  updatedAt: now,
+                },
+                "🇯🇵 JP-Transit-01": {
+                  ip: "203.0.113.10",
+                  latitude: 35.6893,
+                  longitude: 139.6899,
+                  city: "Tokyo",
+                  country: "Japan",
+                  countryCode: "JP",
+                  timezone: "Asia/Tokyo",
+                  updatedAt: now,
+                },
+              },
+            }),
+            { status: 200 }
+          )
+        );
+      }
+      return Promise.resolve(new Response("Not Found", { status: 404 }));
+    });
+    vi.stubGlobal("fetch", smartFetch);
+
+    const settings = makeProxySettings({
+      location: { latitude: 22.2842, longitude: 114.1759, accuracy: 45 },
+      timezone: { identifier: "Asia/Hong_Kong", offset: 480, dstOffset: 0 },
+    });
+    const status = await syncProxyRouting(settings, {
+      triggerProbes: false,
+      notifyOnChange: false,
+    });
+    expect(status.connected).toBe(true);
+
+    // 1. Active nodes list expands Smart group members and NEVER contains "Smart - Select"
+    const activeNodeNames = status.activeNodes.map((n) => n.nodeName);
+    expect(activeNodeNames).not.toContain("Smart - Select");
+    expect(activeNodeNames).toEqual(
+      expect.arrayContaining([
+        "🇺🇸 US-Home-01",
+        "🇺🇸 US-Home-02",
+        "🇺🇸 US-Home-03",
+        "🇯🇵 JP-Transit-01",
+        "🇯🇵 JP-Transit-02",
+        "🇭🇰 HK-Edge-01",
+      ])
+    );
+
+    // 2. Cold-start pre-navigation picks an already-probed Irvine node instead of "Smart - Select" or HK fallback
+    const coldPayload = await buildPagePayload(settings, "https://www.google.com/");
+    expect(coldPayload.enabled).toBe(true);
+    expect(coldPayload.timezone?.identifier).toBe("America/Los_Angeles");
+    expect(coldPayload.location?.latitude).toBeCloseTo(33.6829, 3);
+    expect(coldPayload.locale?.tag).toBe("en-US");
+
+    // 3. Live ws:///connections with multiple sockets picks newest `start` timestamp without thrashing
+    handleConnectionsFrame(
+      JSON.stringify({
+        connections: [
+          {
+            metadata: { host: "www.google.com" },
+            chains: ["🇺🇸 US-Home-01", "United States", "Google"],
+            rule: "RuleSet",
+            rulePayload: "Google",
+            start: "2026-12-31T16:00:00+08:00",
+          },
+          {
+            metadata: { host: "www.google.com" },
+            chains: ["🇺🇸 US-Home-02", "United States", "Google"],
+            rule: "RuleSet",
+            rulePayload: "Google",
+            start: "2026-12-31T16:10:00+08:00",
+          },
+          {
+            metadata: { host: "web.telegram.org" },
+            chains: ["🇺🇸 US-Home-03", "United States", "Telegram"],
+            rule: "RuleSet",
+            rulePayload: "Telegram",
+            start: "2026-12-31T16:12:00+08:00",
+          },
+        ],
+      })
+    );
+
+    const googleInsight = buildTabRoutingInsight(settings, "https://www.google.com/");
+    expect(googleInsight.route?.leafNode).toBe("🇺🇸 US-Home-02");
+    expect(googleInsight.route?.dynamicGroup).toBe("United States");
+    expect(googleInsight.route?.isDynamicPrediction).toBe(false);
+    expect(googleInsight.nodeGeo?.source).toBe("probed");
+    expect(googleInsight.nodeGeo?.locationName?.displayName).toBe("Irvine, US");
+    expect(googleInsight.warningCount).toBe(0);
+
+    const tgInsight = buildTabRoutingInsight(settings, "https://web.telegram.org/");
+    expect(tgInsight.route?.leafNode).toBe("🇺🇸 US-Home-03");
+    expect(tgInsight.route?.dynamicGroup).toBe("United States");
+
+    // 4. Probing "Smart - Select" or a Smart group name is cleanly rejected as INVALID_NODE
+    const badSentinel = await probeProxyNode("Smart - Select", settings.proxyRouting!);
+    expect("error" in badSentinel && badSentinel.error).toBe("INVALID_NODE");
+    const badGroup = await probeProxyNode("United States", settings.proxyRouting!);
+    expect("error" in badGroup && badGroup.error).toBe("INVALID_NODE");
+
+    // 5. Pinning Smart group (`fixed` set) is detected on topology poll and remaps live hosts
+    usFixed = "🇺🇸 US-Home-03";
+    vi.useFakeTimers();
+    vi.advanceTimersByTime(5000);
+    const changedOnPin = await pollProxyTopologyIfStale(settings);
+    expect(changedOnPin).toBe(true);
+    const pinnedInsight = buildTabRoutingInsight(settings, "https://www.google.com/");
+    expect(pinnedInsight.route?.leafNode).toBe("🇺🇸 US-Home-03");
+    expect(pinnedInsight.route?.dynamicGroup).toBeUndefined();
+    expect(
+      getProxyRoutingStatus(settings).activeGroups.find((g) => g.group === "United States")
+        ?.isDynamic
+    ).toBeUndefined();
+
+    // 6. Unpinning Smart group back to auto mode (`fixed: ""`) is also detected
+    usFixed = "";
+    vi.advanceTimersByTime(5000);
+    const changedOnUnpin = await pollProxyTopologyIfStale(settings);
+    expect(changedOnUnpin).toBe(true);
+    expect(
+      getProxyRoutingStatus(settings).activeGroups.find((g) => g.group === "United States")
+        ?.isDynamic
+    ).toBe(true);
+    vi.useRealTimers();
   });
 });

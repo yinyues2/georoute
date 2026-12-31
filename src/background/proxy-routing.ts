@@ -35,6 +35,7 @@ import {
   isDirectTarget,
   isProxyGroupType,
   isRejectTarget,
+  isSmartAutoSentinel,
   normalizeRouteHost,
   resolveLeafProxy,
   resolveRouteForHost,
@@ -65,6 +66,8 @@ const SESSION_SNAPSHOT_KEY = "proxyRoutingSnapshot";
 const SESSION_OBSERVED_KEY = "proxyRoutingObserved";
 
 const MAX_OBSERVED_HOSTS = 2000;
+const MAX_DYNAMIC_AUTO_PROBE_PER_GROUP = 16;
+const MAX_DYNAMIC_UI_NODES_PER_GROUP = 24;
 const CONTROLLER_TIMEOUT_MS = 4000;
 const BRIDGE_TIMEOUT_MS = 8000;
 const PROBE_TIMEOUT_MS = 22000;
@@ -196,6 +199,7 @@ async function ensureProbedCacheLoaded(): Promise<void> {
     if (!raw || typeof raw !== "object") return;
     const now = Date.now();
     for (const [nodeName, entry] of Object.entries(raw)) {
+      if (isSmartAutoSentinel(nodeName)) continue;
       if (
         entry &&
         typeof entry === "object" &&
@@ -331,8 +335,13 @@ function computeTopologySignature(
     .filter((k) => isProxyGroupType(currentProxies[k].type) && k !== "GeoSpoof-Probe")
     .sort();
   for (const g of groupNames) {
+    const info = currentProxies[g];
     const resolved = resolveLeafProxy(g, currentProxies);
-    parts.push(`${g}=${currentProxies[g].now ?? ""}=>${resolved.leafNode}`);
+    const selected = info.fixed?.trim() || info.now || "";
+    const leafSig = resolved.isDynamic
+      ? `dynamic:${resolved.dynamicGroup ?? g}:${(resolved.candidateLeaves ?? []).join(",")}`
+      : resolved.leafNode;
+    parts.push(`${g}=${selected}=>${leafSig}`);
   }
   return parts.join("|");
 }
@@ -368,10 +377,25 @@ function normalizeMode(raw: unknown): MihomoMode {
 export function resolveGeoForNode(
   nodeName: string,
   proxyConfig: ProxyRoutingSettings,
-  fallbackGroupName?: string
+  fallbackGroupName?: string,
+  secondaryFallbackGroupName?: string
 ): NodeLocationEntry | null {
   if (!nodeName || isDirectTarget(nodeName) || isRejectTarget(nodeName)) {
     return null;
+  }
+
+  // Never look up or synthesize an entry keyed to Mihomo's "Smart - Select" sentinel.
+  if (isSmartAutoSentinel(nodeName)) {
+    const safePrimary =
+      fallbackGroupName && !isSmartAutoSentinel(fallbackGroupName) ? fallbackGroupName : undefined;
+    const safeSecondary =
+      secondaryFallbackGroupName && !isSmartAutoSentinel(secondaryFallbackGroupName)
+        ? secondaryFallbackGroupName
+        : undefined;
+    if (safePrimary) {
+      return inferNodeLocation(safePrimary, safeSecondary);
+    }
+    return safeSecondary ? inferNodeLocation(safeSecondary) : null;
   }
 
   const storedOverride = proxyConfig.nodeOverrides[nodeName];
@@ -388,17 +412,49 @@ export function resolveGeoForNode(
     return storedOverride;
   }
 
-  return inferNodeLocation(nodeName, fallbackGroupName);
+  const primary = inferNodeLocation(nodeName, fallbackGroupName);
+  if (primary) return primary;
+  if (secondaryFallbackGroupName && secondaryFallbackGroupName !== fallbackGroupName) {
+    return inferNodeLocation(nodeName, secondaryFallbackGroupName);
+  }
+  return null;
+}
+
+/**
+ * Tie-breaker for cold-start Smart / LoadBalance candidate prediction:
+ * prefer alive nodes that already have an exact manual/probed geo entry so
+ * pre-navigation city & timezone match real exit IPs on millisecond 0.
+ */
+function pickPreferredDynamicCandidate(
+  candidates: readonly string[],
+  proxyConfig?: ProxyRoutingSettings
+): string | null {
+  if (candidates.length === 0) return null;
+  const hasKnownGeo = (leaf: string): boolean =>
+    Boolean(proxyConfig?.nodeOverrides[leaf] || probedGeoCache.has(leaf));
+
+  const aliveKnown = candidates.find((c) => proxies[c]?.alive !== false && hasKnownGeo(c));
+  if (aliveKnown) return aliveKnown;
+
+  const anyKnown = candidates.find((c) => hasKnownGeo(c));
+  if (anyKnown) return anyKnown;
+
+  const firstAlive = candidates.find((c) => proxies[c]?.alive !== false);
+  return firstAlive ?? candidates[0];
 }
 
 /**
  * Resolve the Mihomo route for a URL without applying spoofing decisions.
  * Used by both `resolveDynamicSite` and the popup tab insight view.
  */
-export function resolveProxyRouteForUrl(url: string | undefined): ResolvedProxyRoute | null {
+export function resolveProxyRouteForUrl(
+  url: string | undefined,
+  proxyConfig?: ProxyRoutingSettings
+): ResolvedProxyRoute | null {
   if (!connected) return null;
   const host = hostFromUrl(url);
   if (!host) return null;
+  const cfg = proxyConfig ?? activeSettingsRef?.proxyRouting;
   return resolveRouteForHost({
     hostname: host,
     mode,
@@ -407,6 +463,7 @@ export function resolveProxyRouteForUrl(url: string | undefined): ResolvedProxyR
     ruleSets,
     observedRoutes,
     siteGroups: currentSiteGroups(),
+    preferCandidate: (candidates) => pickPreferredDynamicCandidate(candidates, cfg),
   });
 }
 
@@ -431,7 +488,7 @@ export function createProxyDynamicResolver(settings: Settings): DynamicSiteResol
         nodeGeo: null,
       };
     }
-    const route = resolveProxyRouteForUrl(topLevelUrl);
+    const route = resolveProxyRouteForUrl(topLevelUrl, cfg);
     if (!route || !route.matched) return null;
 
     if (route.isDirect || route.isReject) {
@@ -446,7 +503,12 @@ export function createProxyDynamicResolver(settings: Settings): DynamicSiteResol
       return null;
     }
 
-    const nodeGeo = resolveGeoForNode(route.leafNode, cfg, route.proxyGroup);
+    const nodeGeo = resolveGeoForNode(
+      route.leafNode,
+      cfg,
+      route.dynamicGroup ?? route.proxyGroup,
+      route.proxyGroup
+    );
     if (!nodeGeo) {
       return null;
     }
@@ -465,10 +527,7 @@ export function createProxyDynamicResolver(settings: Settings): DynamicSiteResol
 /**
  * Resolve one tab's full settings including site groups and split-tunnel proxy routing.
  */
-export function resolveTabSiteSettings(
-  settings: Settings,
-  topLevelUrl: string | undefined
-) {
+export function resolveTabSiteSettings(settings: Settings, topLevelUrl: string | undefined) {
   const cfg = getProxyRouting(settings);
   return resolveSiteSettings(
     settings,
@@ -507,6 +566,107 @@ interface BridgeProbeResponse {
   message?: string;
 }
 
+interface BridgeProbeCacheRecord {
+  ip?: string;
+  latitude?: number;
+  longitude?: number;
+  city?: string;
+  country?: string;
+  countryCode?: string;
+  timezone?: string;
+  updatedAt?: number;
+}
+
+interface BridgeProbeCacheResponse {
+  ok?: boolean;
+  cache?: Record<string, BridgeProbeCacheRecord>;
+}
+
+async function hydrateBridgeProbeCache(
+  rawCache: Record<string, BridgeProbeCacheRecord>
+): Promise<void> {
+  const now = Date.now();
+  const newlyHydrated: NodeLocationEntry[] = [];
+
+  for (const [nodeName, rec] of Object.entries(rawCache)) {
+    if (
+      !nodeName ||
+      isDirectTarget(nodeName) ||
+      isRejectTarget(nodeName) ||
+      isSmartAutoSentinel(nodeName)
+    ) {
+      continue;
+    }
+    if (
+      !rec ||
+      typeof rec.latitude !== "number" ||
+      typeof rec.longitude !== "number" ||
+      !Number.isFinite(rec.latitude) ||
+      !Number.isFinite(rec.longitude) ||
+      !rec.timezone ||
+      !isValidIANATimezone(rec.timezone)
+    ) {
+      continue;
+    }
+    const updatedAt =
+      typeof rec.updatedAt === "number" && Number.isFinite(rec.updatedAt) ? rec.updatedAt : now;
+    if (now - updatedAt > PROBED_CACHE_TTL_MS) continue;
+
+    const existing = probedGeoCache.get(nodeName);
+    if (existing && existing.updatedAt >= updatedAt) continue;
+
+    const tz = computeTimezoneFromIana(rec.timezone);
+    const city = rec.city?.trim() ?? "";
+    const country = rec.country?.trim() ?? "";
+    const displayName =
+      city && country && city !== country
+        ? `${city}, ${country}`
+        : city || country || `${rec.latitude.toFixed(4)}, ${rec.longitude.toFixed(4)}`;
+
+    const entry: NodeLocationEntry = {
+      nodeName,
+      location: {
+        latitude: rec.latitude,
+        longitude: rec.longitude,
+        accuracy: DEFAULT_ACCURACY_M,
+      },
+      timezone: {
+        identifier: tz.identifier,
+        offset: tz.offset,
+        dstOffset: tz.dstOffset,
+      },
+      locationName: { city, country, displayName },
+      source: "probed",
+      confidence: "exact",
+      exitIp: rec.ip,
+      countryCode: rec.countryCode,
+      multiTimezoneCountry: false,
+      updatedAt,
+    };
+    probedGeoCache.set(nodeName, entry);
+    newlyHydrated.push(entry);
+  }
+
+  if (newlyHydrated.length > 0) {
+    try {
+      const existing = (await browser.storage.local.get(PROBED_CACHE_STORAGE_KEY))[
+        PROBED_CACHE_STORAGE_KEY
+      ] as ProbedCacheStore | undefined;
+      const store: ProbedCacheStore =
+        existing && typeof existing === "object" ? { ...existing } : {};
+      for (const entry of newlyHydrated) {
+        store[entry.nodeName] = entry;
+      }
+      await browser.storage.local.set({ [PROBED_CACHE_STORAGE_KEY]: store });
+      logger.info(
+        `[proxy-routing] Hydrated ${newlyHydrated.length} probed node locations from Bridge cache`
+      );
+    } catch (error) {
+      logger.debug("[proxy-routing] Failed to persist hydrated Bridge probe cache:", error);
+    }
+  }
+}
+
 async function syncCompanionBridge(cfg: ProxyRoutingSettings): Promise<void> {
   const baseUrl = cfg.bridgeUrl.trim();
   if (!baseUrl) {
@@ -537,10 +697,27 @@ async function syncCompanionBridge(cfg: ProxyRoutingSettings): Promise<void> {
             if (item?.name) next.set(item.name, compileSerializedRuleSet(item));
           }
           ruleSets = next;
-          logger.info(`[proxy-routing] Loaded ${ruleSets.size} exact rule-sets from Companion Bridge`);
+          logger.info(
+            `[proxy-routing] Loaded ${ruleSets.size} exact rule-sets from Companion Bridge`
+          );
         }
       } catch (rsErr) {
         logger.debug("[proxy-routing] Bridge /rulesets fetch failed:", rsErr);
+      }
+
+      // Opportunistically hydrate already-probed nodes (including Smart group candidates)
+      // from Bridge's local exit-ip cache so cold-start resolution is exact immediately.
+      try {
+        const cacheResp = await fetchJson<BridgeProbeCacheResponse>(
+          `${baseUrl}/probe-cache`,
+          cfg.bridgeToken,
+          BRIDGE_TIMEOUT_MS
+        );
+        if (cacheResp?.cache && typeof cacheResp.cache === "object") {
+          await hydrateBridgeProbeCache(cacheResp.cache);
+        }
+      } catch {
+        /* optional on older bridges */
       }
     }
   } catch (err) {
@@ -566,8 +743,22 @@ export async function probeProxyNode(
 ): Promise<{ success: true; entry: NodeLocationEntry } | { error: string; message: string }> {
   await ensureProbedCacheLoaded();
 
-  if (!nodeName || isDirectTarget(nodeName) || isRejectTarget(nodeName)) {
-    return { error: "INVALID_NODE", message: "Cannot probe DIRECT/REJECT target." };
+  if (
+    !nodeName ||
+    isDirectTarget(nodeName) ||
+    isRejectTarget(nodeName) ||
+    isSmartAutoSentinel(nodeName)
+  ) {
+    return {
+      error: "INVALID_NODE",
+      message: "Cannot probe DIRECT/REJECT or Smart placeholder target.",
+    };
+  }
+  if (proxies[nodeName] && isProxyGroupType(proxies[nodeName].type)) {
+    return {
+      error: "INVALID_NODE",
+      message: `"${nodeName}" is a proxy group, not an individual leaf exit node.`,
+    };
   }
 
   if (!forceRefresh) {
@@ -635,7 +826,9 @@ export async function probeProxyNode(
           : await getTimezoneForCoordinates(resp.latitude, resp.longitude, resp.timezone);
 
       if (!tz || tz.fallback) {
-        tz = computeTimezoneFromIana(resp.timezone && isValidIANATimezone(resp.timezone) ? resp.timezone : "UTC");
+        tz = computeTimezoneFromIana(
+          resp.timezone && isValidIANATimezone(resp.timezone) ? resp.timezone : "UTC"
+        );
       }
 
       const city = resp.city?.trim() ?? "";
@@ -713,16 +906,51 @@ function enqueueAutoProbesForActiveNodes(cfg: ProxyRoutingSettings): void {
   }
 }
 
+function sortCandidatesAliveFirst(candidates: readonly string[]): string[] {
+  const alive: string[] = [];
+  const other: string[] = [];
+  for (const c of candidates) {
+    if (proxies[c]?.alive !== false) alive.push(c);
+    else other.push(c);
+  }
+  return alive.concat(other);
+}
+
 function collectActiveLeafNodes(): Set<string> {
   const out = new Set<string>();
+  const addIfLeaf = (node: string | undefined): void => {
+    if (!node || isDirectTarget(node) || isRejectTarget(node) || isSmartAutoSentinel(node)) return;
+    if (node === "GeoSpoof-Probe") return;
+    if (proxies[node] && isProxyGroupType(proxies[node].type)) return;
+    out.add(node);
+  };
+
   for (const [name, info] of Object.entries(proxies)) {
     if (!isProxyGroupType(info.type)) continue;
     if (name === "GeoSpoof-Probe") continue;
     const resolved = resolveLeafProxy(name, proxies);
-    if (!resolved.isDirect && !resolved.isReject && resolved.leafNode) {
-      out.add(resolved.leafNode);
+    if (resolved.isDynamic && resolved.candidateLeaves && resolved.candidateLeaves.length > 0) {
+      // Expand unfixed Smart / LoadBalance group candidates (alive first, bounded per group)
+      // so every active Smart exit node gets probed and cached for zero-race alignment.
+      const prioritized = sortCandidatesAliveFirst(resolved.candidateLeaves).slice(
+        0,
+        MAX_DYNAMIC_AUTO_PROBE_PER_GROUP
+      );
+      for (const leaf of prioritized) {
+        addIfLeaf(leaf);
+      }
+    } else if (!resolved.isDirect && !resolved.isReject) {
+      addIfLeaf(resolved.leafNode);
     }
   }
+
+  // Always include live concrete leaves recently observed via ws:///connections
+  for (const obs of observedRoutes.values()) {
+    if (!obs.isDirect && !obs.isReject) {
+      addIfLeaf(obs.leafNode);
+    }
+  }
+
   return out;
 }
 
@@ -945,6 +1173,7 @@ interface MihomoConnectionItem {
   chains?: string[];
   rule?: string;
   rulePayload?: string;
+  start?: string;
 }
 
 interface MihomoConnectionsFrame {
@@ -1001,7 +1230,11 @@ function ensureConnectionsWebSocket(cfg: ProxyRoutingSettings): void {
   if (typeof WebSocket === "undefined") return;
   const target = buildConnectionsWsUrl(cfg);
   if (!target) return;
-  if (ws && wsTargetUrl === target && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+  if (
+    ws &&
+    wsTargetUrl === target &&
+    (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)
+  ) {
     return;
   }
   stopConnectionsWebSocket();
@@ -1090,6 +1323,24 @@ export function handleConnectionsFrame(rawJson: string): void {
   const changedHosts = new Set<string>();
   let anyUpdated = false;
 
+  // Deduplicate concurrent connections for the same host within one frame by
+  // selecting the connection with the newest `start` timestamp (breaking ties
+  // by later position in the frame). This prevents lingering keep-alive sockets
+  // on an older Smart/LoadBalance node from thrashing a host's active route.
+  const latestByHost = new Map<
+    string,
+    {
+      leafNode: string;
+      proxyGroup: string;
+      chains: string[];
+      rule: string;
+      rulePayload: string;
+      isDirect: boolean;
+      isReject: boolean;
+      startMs: number;
+    }
+  >();
+
   for (const conn of frame.connections) {
     const rawHost = conn.metadata?.host || conn.metadata?.sniffHost;
     const host = normalizeRouteHost(rawHost);
@@ -1102,17 +1353,36 @@ export function handleConnectionsFrame(rawJson: string): void {
     // so probing never pollutes observedRoutes for IP-echo or GeoIP domains.
     if (chains.includes("GeoSpoof-Probe")) continue;
 
-    // Mihomo convention (verified on mihomo v1.19.33):
+    // Mihomo convention (verified on mihomo v1.19.33 and vernesong/mihomo alpha-smart):
     // chains[0] = final leaf exit node (or "DIRECT" / "REJECT")
     // chains[chains.length - 1] = top-level policy group matched by rule
     const leafNode = chains[0];
-    if (!leafNode) continue;
+    if (!leafNode || isSmartAutoSentinel(leafNode)) continue;
     const proxyGroup = chains[chains.length - 1] || leafNode;
     const isDirect = isDirectTarget(leafNode);
     const isReject = isRejectTarget(leafNode);
     const rule = typeof conn.rule === "string" ? conn.rule : "";
     const rulePayload = typeof conn.rulePayload === "string" ? conn.rulePayload : "";
+    const parsedStart = typeof conn.start === "string" ? Date.parse(conn.start) : Number.NaN;
+    const startMs = Number.isFinite(parsedStart) ? parsedStart : Number.NEGATIVE_INFINITY;
 
+    const existing = latestByHost.get(host);
+    if (!existing || startMs >= existing.startMs) {
+      latestByHost.set(host, {
+        leafNode,
+        proxyGroup,
+        chains: [...chains],
+        rule,
+        rulePayload,
+        isDirect,
+        isReject,
+        startMs,
+      });
+    }
+  }
+
+  for (const [host, win] of latestByHost.entries()) {
+    const { leafNode, proxyGroup, chains, rule, rulePayload, isDirect, isReject } = win;
     const prev = observedRoutes.get(host);
     const changed =
       !prev ||
@@ -1129,6 +1399,7 @@ export function handleConnectionsFrame(rawJson: string): void {
       isDirect,
       isReject,
       groupLeafAtObservation: leafNode,
+      chains,
       updatedAt: now,
     };
 
@@ -1197,28 +1468,57 @@ export function getProxyRoutingStatus(settings: Settings): ProxyRoutingStatus {
   for (const groupName of groupNames) {
     const info = proxies[groupName];
     const resolved = resolveLeafProxy(groupName, proxies);
+    const fallbackGroup = resolved.dynamicGroup ?? groupName;
     const geo =
       resolved.isDirect || resolved.isReject
         ? null
-        : resolveGeoForNode(resolved.leafNode, cfg, groupName);
+        : resolveGeoForNode(resolved.leafNode, cfg, fallbackGroup, groupName);
 
     activeGroups.push({
       group: groupName,
       type: info.type,
-      selected: info.now ?? "",
+      selected: info.fixed?.trim() || info.now || "",
       leafNode: resolved.leafNode,
       isDirect: resolved.isDirect,
       isReject: resolved.isReject,
+      ...(resolved.isDynamic
+        ? { isDynamic: true, candidateLeaves: resolved.candidateLeaves ?? [] }
+        : {}),
       nodeGeo: geo,
     });
 
-    if (geo && !nodeMap.has(resolved.leafNode)) {
+    if (resolved.isDynamic && resolved.candidateLeaves && resolved.candidateLeaves.length > 0) {
+      const candidates = sortCandidatesAliveFirst(resolved.candidateLeaves).slice(
+        0,
+        MAX_DYNAMIC_UI_NODES_PER_GROUP
+      );
+      for (const leaf of candidates) {
+        if (isDirectTarget(leaf) || isRejectTarget(leaf) || isSmartAutoSentinel(leaf)) continue;
+        if (nodeMap.has(leaf)) continue;
+        const candidateGeo = resolveGeoForNode(leaf, cfg, fallbackGroup, groupName);
+        if (candidateGeo) {
+          nodeMap.set(leaf, candidateGeo);
+        }
+      }
+    } else if (geo && !isSmartAutoSentinel(resolved.leafNode) && !nodeMap.has(resolved.leafNode)) {
       nodeMap.set(resolved.leafNode, geo);
+    }
+  }
+
+  // Include concrete exit nodes recently observed in live traffic (e.g. Smart / LoadBalance picks)
+  for (const obs of observedRoutes.values()) {
+    if (obs.isDirect || obs.isReject || !obs.leafNode || isSmartAutoSentinel(obs.leafNode))
+      continue;
+    if (nodeMap.has(obs.leafNode)) continue;
+    const obsGeo = resolveGeoForNode(obs.leafNode, cfg, obs.proxyGroup);
+    if (obsGeo) {
+      nodeMap.set(obs.leafNode, obsGeo);
     }
   }
 
   // Also include any manually overridden or probed nodes not currently selected
   for (const entry of Object.values(cfg.nodeOverrides)) {
+    if (isSmartAutoSentinel(entry.nodeName)) continue;
     if (!nodeMap.has(entry.nodeName)) {
       nodeMap.set(entry.nodeName, entry);
     }
@@ -1254,31 +1554,28 @@ export function buildTabRoutingInsight(
   const resolved = resolveTabSiteSettings(settings, tabUrl);
   const route =
     resolved.dynamicRoute ??
-    (cfg.enabled ? (connected ? resolveProxyRouteForUrl(tabUrl) : PROXY_OFFLINE_ROUTE) : null);
+    (cfg.enabled ? (connected ? resolveProxyRouteForUrl(tabUrl, cfg) : PROXY_OFFLINE_ROUTE) : null);
   const nodeGeo =
     resolved.dynamicNodeGeo ??
     (route && !route.isDirect && !route.isReject
-      ? resolveGeoForNode(route.leafNode, cfg, route.proxyGroup)
+      ? resolveGeoForNode(
+          route.leafNode,
+          cfg,
+          route.dynamicGroup ?? route.proxyGroup,
+          route.proxyGroup
+        )
       : null);
 
   const effectiveTimezone = resolved.enabled
     ? (resolved.settings.timezone?.identifier ?? null)
     : null;
   const pageLocale = resolved.enabled
-    ? resolvePageLocale(
-        settings.localeSpoofing,
-        effectiveTimezone,
-        settings.proFeaturesBlocked
-      )
+    ? resolvePageLocale(settings.localeSpoofing, effectiveTimezone, settings.proFeaturesBlocked)
     : null;
   const effectiveLocale = pageLocale?.tag ?? null;
-  const effectiveWebrtcBlocked =
-    settings.webrtcProtection && resolved.bypassWebrtc !== true;
+  const effectiveWebrtcBlocked = settings.webrtcProtection && resolved.bypassWebrtc !== true;
   const engineCdpActive =
-    __CHROMIUM__ &&
-    settings.debuggerModeEnabled &&
-    resolved.enabled &&
-    effectiveTimezone !== null;
+    __CHROMIUM__ && settings.debuggerModeEnabled && resolved.enabled && effectiveTimezone !== null;
   const speechVoicesFiltered =
     resolved.enabled &&
     effectiveLocale !== null &&
