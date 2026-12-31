@@ -319,4 +319,58 @@ describe("Popup active-tab split-tunnel location display", () => {
       "Split-Tunnel · Google (Smart)"
     );
   });
+
+  test("Split-Tunnel GeoIP provider selector restores ipinfo default and saves changes", async () => {
+    const { initProxyRoutingControl, restoreProxyRoutingControl } =
+      await import("@/popup/proxy-routing");
+    const settings = makeSettingsWithHongKongFallback();
+    restoreProxyRoutingControl(settings);
+
+    const select = document.getElementById("proxyGeoipProviderSelect") as HTMLSelectElement;
+    expect(select).toBeTruthy();
+    expect(select.value).toBe("ipinfo");
+    expect(select.closest(".value-row")?.querySelector(".value-row-text")?.textContent).toBe(
+      "ipinfo.io (Default)"
+    );
+
+    const sent: unknown[] = [];
+    vi.mocked(browser.runtime.sendMessage).mockImplementation((msg: unknown) => {
+      sent.push(msg);
+      return Promise.resolve({
+        success: true,
+        status: {
+          enabled: true,
+          connected: false,
+          activeNodes: [],
+          activeGroups: [],
+          probingNodes: [],
+          ruleCount: 0,
+          bridgeConnected: false,
+          bridgeRuleSetCount: 0,
+          probeReady: false,
+          wsConnected: false,
+          mihomoVersion: null,
+          mode: null,
+          lastSyncAt: null,
+          lastError: null,
+        },
+      });
+    });
+
+    initProxyRoutingControl();
+    select.value = "auto";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await Promise.resolve();
+
+    expect(select.closest(".value-row")?.querySelector(".value-row-text")?.textContent).toBe(
+      "Auto (Fastest)"
+    );
+    const saveMsg = sent.find(
+      (m): m is { type: string; payload?: { proxyRouting?: { geoipProvider?: string } } } =>
+        typeof m === "object" &&
+        m !== null &&
+        (m as { type?: string }).type === "SET_PROXY_ROUTING_SETTINGS"
+    );
+    expect(saveMsg?.payload?.proxyRouting?.geoipProvider).toBe("auto");
+  });
 });

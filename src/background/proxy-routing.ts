@@ -18,6 +18,7 @@ import type {
   CompiledRuleSet,
   DynamicSiteDecision,
   DynamicSiteResolver,
+  GeoIpProvider,
   MihomoMode,
   MihomoProxyInfo,
   MihomoRuleEntry,
@@ -29,6 +30,7 @@ import type {
   SerializedRuleSet,
   TabRoutingInsight,
 } from "@/shared/proxy-routing/types";
+import { DEFAULT_GEOIP_PROVIDER } from "@/shared/proxy-routing/types";
 import {
   compileSerializedRuleSet,
   hostFromUrl,
@@ -562,6 +564,7 @@ interface BridgeProbeResponse {
   country?: string;
   countryCode?: string;
   timezone?: string;
+  provider?: string;
   error?: string;
   message?: string;
 }
@@ -574,7 +577,31 @@ interface BridgeProbeCacheRecord {
   country?: string;
   countryCode?: string;
   timezone?: string;
+  provider?: string;
   updatedAt?: number;
+}
+
+type ConcreteGeoIpProvider = Exclude<GeoIpProvider, "auto">;
+
+function asConcreteGeoIpProvider(raw: unknown): ConcreteGeoIpProvider | undefined {
+  if (raw === "ipinfo" || raw === "geojs" || raw === "freeipapi") return raw;
+  return undefined;
+}
+
+function effectiveGeoIpProvider(cfg?: ProxyRoutingSettings): GeoIpProvider {
+  const p = cfg?.geoipProvider;
+  if (p === "ipinfo" || p === "geojs" || p === "freeipapi" || p === "auto") return p;
+  return DEFAULT_GEOIP_PROVIDER;
+}
+
+function probedEntryMatchesProvider(
+  entry: NodeLocationEntry | undefined,
+  wantedProvider: GeoIpProvider
+): boolean {
+  if (!entry) return false;
+  if (Date.now() - (entry.updatedAt ?? 0) > PROBED_CACHE_TTL_MS) return false;
+  if (wantedProvider === "auto") return true;
+  return entry.geoipProvider === wantedProvider;
 }
 
 interface BridgeProbeCacheResponse {
@@ -583,7 +610,8 @@ interface BridgeProbeCacheResponse {
 }
 
 async function hydrateBridgeProbeCache(
-  rawCache: Record<string, BridgeProbeCacheRecord>
+  rawCache: Record<string, BridgeProbeCacheRecord>,
+  wantedProvider: GeoIpProvider
 ): Promise<void> {
   const now = Date.now();
   const newlyHydrated: NodeLocationEntry[] = [];
@@ -608,12 +636,23 @@ async function hydrateBridgeProbeCache(
     ) {
       continue;
     }
+    const recProvider = asConcreteGeoIpProvider(rec.provider);
+    // When a fixed GeoIP source is selected, only hydrate Bridge entries from that same source
+    // so stale or legacy entries from other databases are re-probed cleanly.
+    if (wantedProvider !== "auto" && recProvider !== wantedProvider) continue;
+
     const updatedAt =
       typeof rec.updatedAt === "number" && Number.isFinite(rec.updatedAt) ? rec.updatedAt : now;
     if (now - updatedAt > PROBED_CACHE_TTL_MS) continue;
 
     const existing = probedGeoCache.get(nodeName);
-    if (existing && existing.updatedAt >= updatedAt) continue;
+    if (
+      existing &&
+      existing.updatedAt >= updatedAt &&
+      (wantedProvider === "auto" || existing.geoipProvider === wantedProvider)
+    ) {
+      continue;
+    }
 
     const tz = computeTimezoneFromIana(rec.timezone);
     const city = rec.city?.trim() ?? "";
@@ -639,6 +678,7 @@ async function hydrateBridgeProbeCache(
       source: "probed",
       confidence: "exact",
       exitIp: rec.ip,
+      ...(recProvider ? { geoipProvider: recProvider } : {}),
       countryCode: rec.countryCode,
       multiTimezoneCountry: false,
       updatedAt,
@@ -714,7 +754,7 @@ async function syncCompanionBridge(cfg: ProxyRoutingSettings): Promise<void> {
           BRIDGE_TIMEOUT_MS
         );
         if (cacheResp?.cache && typeof cacheResp.cache === "object") {
-          await hydrateBridgeProbeCache(cacheResp.cache);
+          await hydrateBridgeProbeCache(cacheResp.cache, effectiveGeoIpProvider(cfg));
         }
       } catch {
         /* optional on older bridges */
@@ -761,10 +801,12 @@ export async function probeProxyNode(
     };
   }
 
+  const wantedProvider = effectiveGeoIpProvider(cfg);
+
   if (!forceRefresh) {
     const cached = probedGeoCache.get(nodeName);
-    if (cached && Date.now() - cached.updatedAt <= PROBED_CACHE_TTL_MS) {
-      return { success: true, entry: cached };
+    if (probedEntryMatchesProvider(cached, wantedProvider)) {
+      return { success: true, entry: cached! };
     }
   }
 
@@ -786,8 +828,8 @@ export async function probeProxyNode(
     // Re-check cache once our turn arrives in the queue to deduplicate rapid requests
     if (!forceRefresh) {
       const cachedNow = probedGeoCache.get(nodeName);
-      if (cachedNow && Date.now() - cachedNow.updatedAt <= PROBED_CACHE_TTL_MS) {
-        result = { success: true, entry: cachedNow };
+      if (probedEntryMatchesProvider(cachedNow, wantedProvider)) {
+        result = { success: true, entry: cachedNow! };
         return;
       }
     }
@@ -800,7 +842,7 @@ export async function probeProxyNode(
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ nodeName, forceRefresh }),
+          body: JSON.stringify({ nodeName, forceRefresh, geoipProvider: wantedProvider }),
         }
       );
 
@@ -838,6 +880,10 @@ export async function probeProxyNode(
           ? `${city}, ${country}`
           : city || country || `${resp.latitude.toFixed(4)}, ${resp.longitude.toFixed(4)}`;
 
+      const resolvedProvider =
+        asConcreteGeoIpProvider(resp.provider) ??
+        (wantedProvider !== "auto" ? wantedProvider : undefined);
+
       const entry: NodeLocationEntry = {
         nodeName,
         location: {
@@ -854,6 +900,7 @@ export async function probeProxyNode(
         source: "probed",
         confidence: "exact",
         exitIp: resp.ip,
+        ...(resolvedProvider ? { geoipProvider: resolvedProvider } : {}),
         countryCode: resp.countryCode,
         multiTimezoneCountry: false,
         updatedAt: Date.now(),
@@ -888,15 +935,16 @@ export async function probeProxyNode(
   return result;
 }
 
-/** Enqueue background exit-IP probing for active leaf nodes not yet in cache. */
+/** Enqueue background exit-IP probing for active leaf nodes not yet cached for the chosen provider. */
 function enqueueAutoProbesForActiveNodes(cfg: ProxyRoutingSettings): void {
   if (!cfg.enabled || !bridgeConnected || !probeReady) return;
   const activeLeaves = collectActiveLeafNodes();
+  const wantedProvider = effectiveGeoIpProvider(cfg);
   const now = Date.now();
   for (const nodeName of activeLeaves) {
     if (cfg.nodeOverrides[nodeName]?.source === "manual") continue;
     const cached = probedGeoCache.get(nodeName);
-    if (cached && now - cached.updatedAt <= PROBED_CACHE_TTL_MS) continue;
+    if (probedEntryMatchesProvider(cached, wantedProvider)) continue;
     const lastFail = probeFailureCooldown.get(nodeName);
     if (lastFail && now - lastFail < PROBE_FAIL_COOLDOWN_MS) continue;
     if (probingNodes.has(nodeName) || queuedProbeNodes.has(nodeName)) continue;
@@ -1415,15 +1463,17 @@ export function handleConnectionsFrame(rawJson: string): void {
       changedHosts.add(host);
       anyUpdated = true;
 
-      // If we observed a brand-new leaf node, trigger background exit-IP probe if Bridge is ready
+      // If we observed a brand-new leaf node (or one cached under a different GeoIP source),
+      // trigger background exit-IP probe if Bridge is ready.
       const cfg = activeSettingsRef?.proxyRouting;
+      const wantedProvider = effectiveGeoIpProvider(cfg);
       if (
         cfg &&
         !isDirect &&
         !isReject &&
         bridgeConnected &&
         probeReady &&
-        !probedGeoCache.has(leafNode) &&
+        !probedEntryMatchesProvider(probedGeoCache.get(leafNode), wantedProvider) &&
         cfg.nodeOverrides[leafNode]?.source !== "manual" &&
         !probingNodes.has(leafNode) &&
         !queuedProbeNodes.has(leafNode)
@@ -1656,6 +1706,33 @@ export async function clearProbedGeoForNode(nodeName: string): Promise<void> {
     }
   } catch {
     /* ignore */
+  }
+}
+
+/**
+ * Clear all probed exit-IP cache entries (both local extension storage and,
+ * best-effort, the Companion Bridge cache) when the user switches GeoIP source.
+ */
+export async function clearAllProbedGeoCache(cfg?: ProxyRoutingSettings): Promise<void> {
+  probedGeoCache.clear();
+  probeFailureCooldown.clear();
+  try {
+    await browser.storage.local.remove(PROBED_CACHE_STORAGE_KEY);
+  } catch {
+    /* ignore */
+  }
+  const baseUrl = cfg?.bridgeUrl?.trim();
+  if (baseUrl) {
+    try {
+      await fetchJson<{ ok?: boolean }>(
+        `${baseUrl}/clear-probe-cache`,
+        cfg?.bridgeToken ?? "",
+        BRIDGE_TIMEOUT_MS,
+        { method: "POST" }
+      );
+    } catch {
+      /* optional on older/offline bridges */
+    }
   }
 }
 

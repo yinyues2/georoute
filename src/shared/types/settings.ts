@@ -2,11 +2,15 @@ import type { ProxyRoutingSettings } from "@/shared/proxy-routing/types";
 import { DEFAULT_PROXY_ROUTING_SETTINGS } from "@/shared/proxy-routing/types";
 
 export type {
+  GeoIpProvider,
   ProxyRoutingSettings,
   NodeLocationEntry,
   MihomoMode,
 } from "@/shared/proxy-routing/types";
-export { DEFAULT_PROXY_ROUTING_SETTINGS } from "@/shared/proxy-routing/types";
+export {
+  DEFAULT_GEOIP_PROVIDER,
+  DEFAULT_PROXY_ROUTING_SETTINGS,
+} from "@/shared/proxy-routing/types";
 
 /**
  * Location coordinates with accuracy.

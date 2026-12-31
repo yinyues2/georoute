@@ -355,8 +355,15 @@
         <!-- Live Split-Tunnel Proxy status banner for the current tab -->
         <div class="proxy-live-banner" id="mainProxyBanner" hidden>
           <div class="proxy-live-header">
-            <span class="proxy-live-title" data-i18n="proxyRouting_liveTitle">Split-Tunnel Route</span>
-            <button type="button" class="site-location-link" id="mainProxyConfigBtn" data-i18n="proxyRouting_configure">
+            <span class="proxy-live-title" data-i18n="proxyRouting_liveTitle"
+              >Split-Tunnel Route</span
+            >
+            <button
+              type="button"
+              class="site-location-link"
+              id="mainProxyConfigBtn"
+              data-i18n="proxyRouting_configure"
+            >
               Configure
             </button>
           </div>
@@ -1282,7 +1289,9 @@
 
         <!-- Cross-Signal Consistency Audit (active tab) -->
         <div class="detail-section" id="detailConsistencySection" hidden>
-          <div class="detail-label" data-i18n="details_consistencyAudit">Signal Consistency Audit</div>
+          <div class="detail-label" data-i18n="details_consistencyAudit">
+            Signal Consistency Audit
+          </div>
           <div id="detailConsistencySummary" class="consistency-summary"></div>
           <div id="detailConsistencyList" class="consistency-list"></div>
         </div>
@@ -1323,7 +1332,11 @@
                 tabindex="0"
                 aria-labelledby="proxyRoutingRowLabel"
               >
-                <span class="value-row-label" id="proxyRoutingRowLabel" data-i18n="proxyRouting_title">
+                <span
+                  class="value-row-label"
+                  id="proxyRoutingRowLabel"
+                  data-i18n="proxyRouting_title"
+                >
                   Clash / Mihomo Routing
                 </span>
                 <span class="value-row-value" aria-hidden="true">
@@ -1342,7 +1355,8 @@
               </div>
             </div>
             <p class="settings-caption" data-i18n="proxyRouting_rowCaption">
-              Automatically match each website's location, timezone, and language to its live Clash / Mihomo exit node.
+              Automatically match each website's location, timezone, and language to its live Clash
+              / Mihomo exit node.
             </p>
           </section>
 
@@ -1881,13 +1895,47 @@
                   </div>
                 </label>
               </div>
+              <label class="value-row" for="proxyGeoipProviderSelect">
+                <span
+                  class="value-row-label"
+                  id="proxyGeoipProviderLabel"
+                  data-i18n="proxyRouting_geoipProvider"
+                  >Exit-IP GeoIP Source</span
+                >
+                <span class="value-row-value" aria-hidden="true"
+                  ><span class="value-row-text"></span
+                  ><svg class="value-row-chevron" viewBox="0 0 9 14" focusable="false">
+                    <path
+                      d="M1.5 5l3-3 3 3M1.5 9l3 3 3-3"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.5"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    /></svg
+                ></span>
+                <select id="proxyGeoipProviderSelect" aria-labelledby="proxyGeoipProviderLabel">
+                  <option value="ipinfo" data-i18n="proxyRouting_geoip_ipinfo">
+                    ipinfo.io (Default)
+                  </option>
+                  <option value="geojs" data-i18n="proxyRouting_geoip_geojs">geojs.io</option>
+                  <option value="freeipapi" data-i18n="proxyRouting_geoip_freeipapi">
+                    freeipapi.com
+                  </option>
+                  <option value="auto" data-i18n="proxyRouting_geoip_auto">Auto (Fastest)</option>
+                </select>
+              </label>
             </div>
           </section>
 
           <section class="settings-group">
-            <h3 class="section-heading" data-i18n="proxyRouting_connectionHeading">Controller &amp; Bridge</h3>
+            <h3 class="section-heading" data-i18n="proxyRouting_connectionHeading">
+              Controller &amp; Bridge
+            </h3>
             <div class="proxy-form-card">
-              <label class="proxy-field-label" for="proxyControllerInput">Mihomo Controller URL</label>
+              <label class="proxy-field-label" for="proxyControllerInput"
+                >Mihomo Controller URL</label
+              >
               <input
                 type="url"
                 id="proxyControllerInput"
@@ -1908,7 +1956,9 @@
                 />
                 <button type="button" id="proxySecretRevealBtn" class="proxy-mini-btn">Show</button>
               </div>
-              <label class="proxy-field-label" for="proxyBridgeUrlInput">Companion Bridge URL (optional)</label>
+              <label class="proxy-field-label" for="proxyBridgeUrlInput"
+                >Companion Bridge URL (optional)</label
+              >
               <input
                 type="url"
                 id="proxyBridgeUrlInput"
@@ -1917,7 +1967,9 @@
                 autocomplete="off"
                 spellcheck="false"
               />
-              <label class="proxy-field-label" for="proxyBridgeTokenInput">Bridge Token (optional)</label>
+              <label class="proxy-field-label" for="proxyBridgeTokenInput"
+                >Bridge Token (optional)</label
+              >
               <input
                 type="password"
                 id="proxyBridgeTokenInput"
@@ -1927,7 +1979,9 @@
                 spellcheck="false"
               />
               <div class="proxy-form-actions">
-                <button type="button" id="proxySaveSyncBtn" class="vpn-sync-btn">Save &amp; Sync</button>
+                <button type="button" id="proxySaveSyncBtn" class="vpn-sync-btn">
+                  Save &amp; Sync
+                </button>
                 <button type="button" id="proxyProbeAllBtn" class="vpn-resync-btn" hidden>
                   Probe All Exit IPs
                 </button>

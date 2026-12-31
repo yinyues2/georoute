@@ -1564,5 +1564,20 @@
   "details_consistencyAudit": {
     "message": "全信号一致性体检",
     "description": "Heading for the cross-signal consistency audit card in Details."
+  },
+  "proxyRouting_geoipProvider": {
+    "message": "出口 IP 定位源"
+  },
+  "proxyRouting_geoip_ipinfo": {
+    "message": "ipinfo.io（默认推荐）"
+  },
+  "proxyRouting_geoip_geojs": {
+    "message": "geojs.io"
+  },
+  "proxyRouting_geoip_freeipapi": {
+    "message": "freeipapi.com"
+  },
+  "proxyRouting_geoip_auto": {
+    "message": "自动选择（测速优先）"
   }
 }
