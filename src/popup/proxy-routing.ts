@@ -173,7 +173,9 @@ export function restoreProxyRoutingControl(settings: Settings): void {
   const enabledToggle = document.getElementById(
     "proxyRoutingEnabledToggle"
   ) as HTMLInputElement | null;
-  const controllerInput = document.getElementById("proxyControllerInput") as HTMLInputElement | null;
+  const controllerInput = document.getElementById(
+    "proxyControllerInput"
+  ) as HTMLInputElement | null;
   const secretInput = document.getElementById("proxySecretInput") as HTMLInputElement | null;
   const bridgeUrlInput = document.getElementById("proxyBridgeUrlInput") as HTMLInputElement | null;
   const bridgeTokenInput = document.getElementById(
@@ -320,6 +322,10 @@ function renderProxyStatus(status: ProxyRoutingStatusResponse): void {
       pill.textContent = "Disabled";
     } else if (status.connected) {
       const wsTag = status.wsConnected ? "WS Live" : "Polling";
+      const smartCount = (status.activeGroups ?? []).filter(
+        (g) => g.type === "Smart" && g.isDynamic
+      ).length;
+      const smartTag = smartCount > 0 ? ` · ${smartCount} Smart` : "";
       const bridgeTag = status.bridgeConnected
         ? status.probeReady
           ? `Companion Bridge: ${status.bridgeRuleSetCount} rulesets · Exit-IP Probe Ready`
@@ -329,7 +335,7 @@ function renderProxyStatus(status: ProxyRoutingStatusResponse): void {
         el(
           "div",
           "proxy-status-line",
-          `● Mihomo ${status.mihomoVersion ?? ""} · ${(status.mode ?? "rule").toUpperCase()} · ${status.ruleCount} rules · ${wsTag}`
+          `● Mihomo ${status.mihomoVersion ?? ""} · ${(status.mode ?? "rule").toUpperCase()} · ${status.ruleCount} rules${smartTag} · ${wsTag}`
         )
       );
       pill.appendChild(el("div", "proxy-status-sub", bridgeTag));
@@ -383,10 +389,7 @@ function renderActiveNodesList(status: ProxyRoutingStatusResponse): void {
   }
 }
 
-function buildNodeCard(
-  node: NodeLocationEntry,
-  status: ProxyRoutingStatusResponse
-): HTMLElement {
+function buildNodeCard(node: NodeLocationEntry, status: ProxyRoutingStatusResponse): HTMLElement {
   const card = el("div", "proxy-node-card");
 
   const top = el("div", "proxy-node-top");
@@ -416,11 +419,7 @@ function buildNodeCard(
 
   if (status.probeReady) {
     const isProbing = status.probingNodes.includes(node.nodeName);
-    const probeBtn = el(
-      "button",
-      "proxy-mini-btn",
-      isProbing ? "Probing…" : "Probe Exit IP"
-    );
+    const probeBtn = el("button", "proxy-mini-btn", isProbing ? "Probing…" : "Probe Exit IP");
     probeBtn.type = "button";
     probeBtn.disabled = isProbing;
     probeBtn.addEventListener("click", () => {
@@ -629,9 +628,17 @@ export async function renderTabRoutingAndAudit(
           ? "直连放行 · 保留本机真实位置与时区"
           : "Bypassed — real local location & timezone";
       } else {
-        bannerRoute.textContent = `${insight.route.proxyGroup} → ${insight.route.leafNode}`;
+        if (insight.route.dynamicGroup) {
+          const dynTag = insight.route.dynamicGroupType ?? "Smart";
+          const prefix = insight.route.isDynamicPrediction ? "~" : "";
+          bannerRoute.textContent = `${insight.route.proxyGroup} (${dynTag}) → ${prefix}${insight.route.leafNode}`;
+        } else {
+          bannerRoute.textContent = `${insight.route.proxyGroup} → ${insight.route.leafNode}`;
+        }
         const place =
-          insight.nodeGeo?.locationName?.displayName ?? insight.effectiveTimezone ?? "Main location";
+          insight.nodeGeo?.locationName?.displayName ??
+          insight.effectiveTimezone ??
+          "Main location";
         const tz = insight.effectiveTimezone ? ` · ${insight.effectiveTimezone}` : "";
         const src =
           insight.nodeGeo?.source === "probed"

@@ -53,11 +53,18 @@ const args = parseArgs(process.argv.slice(2));
 const BRIDGE_HOST = "127.0.0.1";
 const BRIDGE_PORT = Number(args.port || process.env.GEOROUTE_BRIDGE_PORT || 19098);
 const BRIDGE_TOKEN = String(args.token || process.env.GEOROUTE_BRIDGE_TOKEN || "").trim();
-const PROBE_GROUP = String(args["probe-group"] || process.env.GEOROUTE_PROBE_GROUP || "GeoSpoof-Probe");
+const PROBE_GROUP = String(
+  args["probe-group"] || process.env.GEOROUTE_PROBE_GROUP || "GeoSpoof-Probe"
+);
 const PROBE_PORT = Number(args["probe-port"] || process.env.GEOROUTE_PROBE_PORT || 17899);
 const CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const MAX_RULESET_FILE_BYTES = 12 * 1024 * 1024; // 12 MB safety cap
 const MAX_PROBE_RESPONSE_BYTES = 256 * 1024; // 256 KB safety cap for IP/GeoIP probe responses
+const SMART_AUTO_SENTINEL_RE = /^smart\s*[-–—]\s*select$/i;
+
+function isSmartAutoSentinel(name) {
+  return typeof name === "string" && SMART_AUTO_SENTINEL_RE.test(name.trim());
+}
 
 function detectConfigDir() {
   const explicit = args["config-dir"] || process.env.MIHOMO_CONFIG_DIR;
@@ -76,7 +83,12 @@ function detectConfigDir() {
         ]
       : process.platform === "darwin"
         ? [
-            path.join(home, "Library", "Application Support", "io.github.clash-verge-rev.clash-verge-rev"),
+            path.join(
+              home,
+              "Library",
+              "Application Support",
+              "io.github.clash-verge-rev.clash-verge-rev"
+            ),
             path.join(home, "Library", "Application Support", "mihomo-party"),
             path.join(home, ".config", "mihomo"),
           ]
@@ -178,10 +190,11 @@ function getRuntimeMihomoConfig() {
   return {
     configDir: cachedConfigDir,
     yamlPath: cachedYamlMeta.yamlPath,
-    controller: (EXPLICIT_CONTROLLER || cachedYamlMeta.controller || "http://127.0.0.1:9097").replace(
-      /\/+$/,
-      ""
-    ),
+    controller: (
+      EXPLICIT_CONTROLLER ||
+      cachedYamlMeta.controller ||
+      "http://127.0.0.1:9097"
+    ).replace(/\/+$/, ""),
     secret: EXPLICIT_SECRET !== null ? EXPLICIT_SECRET : String(cachedYamlMeta.secret || "").trim(),
   };
 }
@@ -200,6 +213,7 @@ function loadExitIpCache() {
     if (raw && typeof raw === "object") {
       const now = Date.now();
       for (const [k, v] of Object.entries(raw)) {
+        if (isSmartAutoSentinel(k)) continue;
         if (v && typeof v === "object" && now - (v.updatedAt || 0) <= CACHE_TTL_MS) {
           exitIpCache[k] = v;
         }
@@ -483,7 +497,13 @@ async function checkMihomoAndProbeHealth() {
     const proxiesObj = proxiesResp.proxies || {};
     const probeGroupObj = proxiesObj[PROBE_GROUP];
     const probeGroupExists = Boolean(probeGroupObj && probeGroupObj.type === "Selector");
-    const probePortOpen = probeGroupExists ? await checkTcpPortOpen("127.0.0.1", PROBE_PORT) : false;
+    const probePortOpen = probeGroupExists
+      ? await checkTcpPortOpen("127.0.0.1", PROBE_PORT)
+      : false;
+    const probeMembers = Array.isArray(probeGroupObj?.all) ? probeGroupObj.all : [];
+    const smartGroupCount = Object.values(proxiesObj).filter(
+      (p) => p && p.type === "Smart" && (!p.fixed || !String(p.fixed).trim())
+    ).length;
 
     return {
       mihomoConnected: true,
@@ -492,6 +512,8 @@ async function checkMihomoAndProbeHealth() {
       probeReady: probeGroupExists && probePortOpen,
       probeGroupExists,
       probePortOpen,
+      probeMembers,
+      smartGroupCount,
     };
   } catch (err) {
     return {
@@ -975,6 +997,7 @@ const server = http.createServer(async (req, res) => {
   try {
     if (req.method === "GET" && urlObj.pathname === "/health") {
       const mihomoHealth = await checkMihomoAndProbeHealth();
+      delete mihomoHealth.probeMembers;
       const ruleSets = loadAllRuleSets();
       const { configDir } = getRuntimeMihomoConfig();
       sendJson(
@@ -1012,6 +1035,28 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { ok: false, error: "MISSING_NODE_NAME" }, origin);
         return;
       }
+      const upper = nodeName.toUpperCase();
+      if (
+        isSmartAutoSentinel(nodeName) ||
+        upper === "DIRECT" ||
+        upper === "REJECT" ||
+        upper === "REJECT-DROP" ||
+        upper === "PASS" ||
+        upper === "COMPATIBLE"
+      ) {
+        sendJson(
+          res,
+          400,
+          {
+            ok: false,
+            nodeName,
+            error: "INVALID_PROBE_NODE",
+            message: `"${nodeName}" is a placeholder or built-in target; probe an individual leaf proxy node instead.`,
+          },
+          origin
+        );
+        return;
+      }
       const health = await checkMihomoAndProbeHealth();
       if (!health.probeReady) {
         sendJson(
@@ -1022,6 +1067,24 @@ const server = http.createServer(async (req, res) => {
             nodeName,
             error: "PROBE_LISTENER_NOT_READY",
             message: `Mihomo group "${PROBE_GROUP}" or local listener 127.0.0.1:${PROBE_PORT} is not active. Add companion/clash-verge-probe-hook.js to your Mihomo config.`,
+          },
+          origin
+        );
+        return;
+      }
+      if (
+        Array.isArray(health.probeMembers) &&
+        health.probeMembers.length > 0 &&
+        !health.probeMembers.includes(nodeName)
+      ) {
+        sendJson(
+          res,
+          400,
+          {
+            ok: false,
+            nodeName,
+            error: "NODE_NOT_IN_PROBE_GROUP",
+            message: `"${nodeName}" is not a leaf node in "${PROBE_GROUP}" (it may be a Smart/policy group name or removed node).`,
           },
           origin
         );
@@ -1056,11 +1119,18 @@ process.on("unhandledRejection", (reason) => {
 
 process.on("uncaughtException", (err) => {
   const code = err && typeof err === "object" && "code" in err ? err.code : "";
-  if (code === "ECONNRESET" || code === "EPIPE" || code === "ECONNREFUSED" || code === "ETIMEDOUT") {
+  if (
+    code === "ECONNRESET" ||
+    code === "EPIPE" ||
+    code === "ECONNREFUSED" ||
+    code === "ETIMEDOUT"
+  ) {
     console.warn(`[georoute-bridge] Suppressed transient socket error (${code})`);
     return;
   }
-  console.error(`[georoute-bridge] Unexpected error: ${err instanceof Error ? err.message : String(err)}`);
+  console.error(
+    `[georoute-bridge] Unexpected error: ${err instanceof Error ? err.message : String(err)}`
+  );
 });
 
 server.on("error", (err) => {

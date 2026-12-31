@@ -139,7 +139,10 @@ export function tabTitleFor(resolution: SiteResolution, url: string | undefined)
       resolution.dynamicNodeGeo?.locationName?.displayName ||
       resolution.settings.timezone?.identifier ||
       resolution.dynamicRoute.leafNode;
-    return `GeoRoute: ${place} (${resolution.dynamicRoute.proxyGroup} → ${resolution.dynamicRoute.leafNode})`;
+    const dynTag = resolution.dynamicRoute.dynamicGroup
+      ? ` [${resolution.dynamicRoute.dynamicGroupType ?? "Smart"}]`
+      : "";
+    return `GeoRoute: ${place} (${resolution.dynamicRoute.proxyGroup}${dynTag} → ${resolution.dynamicRoute.leafNode})`;
   }
   return message("extensionName") ?? "GeoRoute";
 }

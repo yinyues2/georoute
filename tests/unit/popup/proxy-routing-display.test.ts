@@ -5,10 +5,7 @@ import { DEFAULT_SETTINGS, type Settings } from "@/shared/types/settings";
 import type { TabRoutingInsight } from "@/shared/proxy-routing/types";
 import { loadSettings } from "@/popup/settings";
 
-const POPUP_HTML = fs.readFileSync(
-  path.join(__dirname, "../../../assets/popup.html"),
-  "utf8"
-);
+const POPUP_HTML = fs.readFileSync(path.join(__dirname, "../../../assets/popup.html"), "utf8");
 
 function makeSettingsWithHongKongFallback(): Settings {
   return {
@@ -93,7 +90,9 @@ describe("Popup active-tab split-tunnel location display", () => {
 
     expect(document.getElementById("locationName")?.textContent).toBe("Pomona, United States");
     expect(document.getElementById("locationCoords")?.textContent).toBe("34.04300, -117.75560");
-    expect(document.getElementById("detailLocation")?.textContent).toContain("Pomona, United States");
+    expect(document.getElementById("detailLocation")?.textContent).toContain(
+      "Pomona, United States"
+    );
     expect(document.getElementById("detailLocation")?.textContent).toContain("34.043000");
     expect(document.getElementById("detailTimezone")?.textContent).toContain("America/Los_Angeles");
     // Sites tab "This site" card must also reflect the active split-tunnel exit instead of Hong Kong
@@ -200,9 +199,7 @@ describe("Popup active-tab split-tunnel location display", () => {
     expect(document.getElementById("detailLocation")?.textContent).toContain("DIRECT");
     expect(document.getElementById("detailTimezone")?.textContent).toContain("DIRECT");
     expect(document.querySelector("#thisSiteRow .site-row-value")?.textContent).toBe("直连放行");
-    expect(document.querySelector("#thisSiteRow .site-row-sub")?.textContent).toContain(
-      "分流直连"
-    );
+    expect(document.querySelector("#thisSiteRow .site-row-sub")?.textContent).toContain("分流直连");
   });
 
   test("Main, Sites, and Details show calm auto-standby when proxy software is closed", async () => {
@@ -254,5 +251,72 @@ describe("Popup active-tab split-tunnel location display", () => {
     expect(document.querySelector("#thisSiteRow .site-row-value")?.textContent).toBe("自动休眠");
     expect(document.getElementById("detailLocation")?.textContent).toContain("Standby");
     expect(document.getElementById("detailTimezone")?.textContent).toContain("Standby");
+  });
+
+  test("Main banner and Sites card show Smart group label for live and predicted Smart routes", async () => {
+    const settings = makeSettingsWithHongKongFallback();
+    const smartInsight: TabRoutingInsight = {
+      tabUrl: "https://www.google.com/",
+      host: "www.google.com",
+      proxyRoutingActive: true,
+      route: {
+        matched: true,
+        isDirect: false,
+        isReject: false,
+        leafNode: "🇺🇸 US-Home-02",
+        proxyGroup: "Google",
+        dynamicGroup: "United States",
+        dynamicGroupType: "Smart",
+        isDynamicPrediction: false,
+        rule: "RuleSet",
+        rulePayload: "Google",
+        source: "observed",
+      },
+      nodeGeo: {
+        nodeName: "🇺🇸 US-Home-02",
+        location: { latitude: 33.6829, longitude: -117.8298, accuracy: 45 },
+        timezone: { identifier: "America/Los_Angeles", offset: -480, dstOffset: 60 },
+        locationName: {
+          city: "Irvine",
+          country: "US",
+          displayName: "Irvine, US",
+        },
+        source: "probed",
+        confidence: "exact",
+        exitIp: "198.51.100.42",
+        countryCode: "US",
+        multiTimezoneCountry: false,
+        updatedAt: Date.now(),
+      },
+      effectiveEnabled: true,
+      effectiveTimezone: "America/Los_Angeles",
+      effectiveLocale: "en-US",
+      effectiveWebrtcBlocked: true,
+      engineCdpActive: true,
+      speechVoicesFiltered: true,
+      auditItems: [],
+      warningCount: 0,
+    };
+
+    vi.mocked(browser.tabs.query).mockResolvedValue([
+      { id: 1, url: "https://www.google.com/" } as browser.tabs.Tab,
+    ]);
+    vi.mocked(browser.runtime.sendMessage).mockImplementation((msg: unknown) => {
+      const m = msg as { type?: string };
+      if (m.type === "GET_SETTINGS") return Promise.resolve(settings);
+      if (m.type === "GET_TAB_ROUTING_INSIGHT") return Promise.resolve(smartInsight);
+      if (m.type === "CHECK_TAB_INJECTION") return Promise.resolve({ injected: true, error: null });
+      return Promise.resolve({});
+    });
+
+    await loadSettings();
+
+    expect(document.getElementById("mainProxyRouteText")?.textContent).toBe(
+      "Google (Smart) → 🇺🇸 US-Home-02"
+    );
+    expect(document.getElementById("locationName")?.textContent).toBe("Irvine, US");
+    expect(document.querySelector("#thisSiteRow .site-row-sub")?.textContent).toContain(
+      "Split-Tunnel · Google (Smart)"
+    );
   });
 });

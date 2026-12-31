@@ -10,11 +10,7 @@
 import type { Settings } from "@/shared/types/settings";
 import { getProxyRouting } from "@/shared/types/settings";
 import { resolveLocale, computeEffectiveLocaleSpoofing } from "@/shared/locale/resolver";
-import type {
-  ConsistencyAuditItem,
-  NodeLocationEntry,
-  ResolvedProxyRoute,
-} from "./types";
+import type { ConsistencyAuditItem, NodeLocationEntry, ResolvedProxyRoute } from "./types";
 
 export interface ConsistencyAuditInput {
   settings: Settings;
@@ -71,11 +67,14 @@ export function auditTabConsistency(input: ConsistencyAuditInput): ConsistencyAu
       // For bypassed direct sites, skip proxy-only conflict checks.
       return items;
     } else if (route) {
+      const dynDetail = route.dynamicGroup
+        ? ` · ${route.dynamicGroupType ?? "Smart"}: ${route.dynamicGroup}${route.isDynamicPrediction ? " (predicted)" : " (live)"}`
+        : "";
       items.push({
         id: "routing",
         status: "ok",
         title: `Split-Tunnel → ${route.proxyGroup}`,
-        detail: `Exit node: ${route.leafNode} (${route.rule}${route.rulePayload ? `: ${route.rulePayload}` : ""})`,
+        detail: `Exit node: ${route.leafNode}${dynDetail} (${route.rule}${route.rulePayload ? `: ${route.rulePayload}` : ""})`,
       });
     }
   }
@@ -147,7 +146,7 @@ export function auditTabConsistency(input: ConsistencyAuditInput): ConsistencyAu
     settings.proFeaturesBlocked
   );
   const expectedMatchLocale = effectiveTimezone
-    ? resolveLocale({ mode: "match" }, effectiveTimezone)?.tag ?? null
+    ? (resolveLocale({ mode: "match" }, effectiveTimezone)?.tag ?? null)
     : null;
 
   if (effectiveLocalePref.mode === "off") {
@@ -167,7 +166,9 @@ export function auditTabConsistency(input: ConsistencyAuditInput): ConsistencyAu
     items.push({
       id: "locale",
       status: mismatchCustom ? "info" : "ok",
-      title: mismatchCustom ? `Custom Language (${effectiveLocale})` : `Language Aligned (${effectiveLocale})`,
+      title: mismatchCustom
+        ? `Custom Language (${effectiveLocale})`
+        : `Language Aligned (${effectiveLocale})`,
       detail: mismatchCustom
         ? `Using custom ${effectiveLocale} (region dominant is ${expectedMatchLocale}). JS & Accept-Language agree.`
         : `navigator.language, Intl, and Accept-Language all report ${effectiveLocale}.`,

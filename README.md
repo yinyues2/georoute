@@ -12,12 +12,12 @@
 
 Ordinary geolocation spoofers assume a **single global VPN exit** and pin every browser tab to one fixed city. If you use rule-based split-tunneling (**Clash Verge / Mihomo / Clash Party / FlClash**), different websites exit from different countries at the same time:
 
-| Website | Clash / Mihomo Route | What Ordinary Spoofers Report | What GeoRoute Reports |
-| :--- | :--- | :--- | :--- |
-| Domestic sites (Bilibili, Baidu, Taobao…) | `DIRECT` | Fake overseas city (conflicts with local IP, breaks local calls) | **Auto-Bypassed (`DIRECT`)** — real local location, timezone & WebRTC |
-| AI platforms | `AI` → Japan node | Fixed single city (mismatch!) | **Tokyo, Japan** (`Asia/Tokyo`, `ja-JP`) |
-| Telegram / Social | `Telegram` → US node | Fixed single city (mismatch!) | **Los Angeles / Pomona, US** (`America/Los_Angeles`, `en-US`) |
-| Fallback traffic | `Final` → Hong Kong node | Fixed single city | **Hong Kong** (`Asia/Hong_Kong`, `zh-HK`) |
+| Website                                   | Clash / Mihomo Route     | What Ordinary Spoofers Report                                    | What GeoRoute Reports                                                 |
+| :---------------------------------------- | :----------------------- | :--------------------------------------------------------------- | :-------------------------------------------------------------------- |
+| Domestic sites (Bilibili, Baidu, Taobao…) | `DIRECT`                 | Fake overseas city (conflicts with local IP, breaks local calls) | **Auto-Bypassed (`DIRECT`)** — real local location, timezone & WebRTC |
+| AI platforms                              | `AI` → Japan node        | Fixed single city (mismatch!)                                    | **Tokyo, Japan** (`Asia/Tokyo`, `ja-JP`)                              |
+| Telegram / Social                         | `Telegram` → US node     | Fixed single city (mismatch!)                                    | **Los Angeles / Pomona, US** (`America/Los_Angeles`, `en-US`)         |
+| Fallback traffic                          | `Final` → Hong Kong node | Fixed single city                                                | **Hong Kong** (`Asia/Hong_Kong`, `zh-HK`)                             |
 
 GeoRoute reads your live split-tunnel routing decisions and keeps **every browser signal on every tab consistent with its actual exit IP** — with zero cross-signal contradictions.
 
@@ -29,8 +29,8 @@ GeoRoute reads your live split-tunnel routing decisions and keeps **every browse
 
 1. Go to the [**GitHub Releases**](https://github.com/yinyues2/georoute/releases) page.
 2. Download the ZIP for your browser and unzip it:
-   - **Chrome / Edge / Brave / Arc:** `georoute-chromium-v2.3.2.zip` (latest release)
-   - **Firefox:** `georoute-firefox-v2.3.2.zip` (latest release)
+   - **Chrome / Edge / Brave / Arc:** `georoute-chromium-v2.4.0.zip` (latest release)
+   - **Firefox:** `georoute-firefox-v2.4.0.zip` (latest release)
 
 ### Step 2: Load It in Your Browser
 
@@ -63,14 +63,14 @@ GeoRoute reads your live split-tunnel routing decisions and keeps **every browse
 
 **95% of users never need any script or Node.js.** GeoRoute works completely standalone right out of the box.
 
-| Capability | Standalone Extension Mode (Default) | With Optional Companion Bridge |
-| :--- | :--- | :--- |
-| **External scripts / Node.js needed?** | **None (0 scripts)** | Optional single-file JS (`node companion/mihomo-bridge.mjs`) |
-| Live Clash / Mihomo split-tunnel following | Yes (`ws:///connections` + `/rules` + `/proxies`) | Yes |
-| `DIRECT` domestic/LAN auto-bypass | Yes (built-in rules + live connection detection) | Yes (100% exact local `ruleset/*.yaml` pre-matching) |
-| Single-timezone regions (`HK/JP/SG/TW/KR/UK/DE/FR/NL…`) | Automatic | Automatic |
-| City-named multi-timezone nodes (`LAX/NYC/SJC/Seattle…`) | Automatic | Automatic |
-| Unnamed multi-timezone nodes (e.g. `US-Node-01` with no city) | Click **Set City** once in Settings UI (saved permanently) | Automatic real exit-IP city & timezone probing |
+| Capability                                                    | Standalone Extension Mode (Default)                        | With Optional Companion Bridge                               |
+| :------------------------------------------------------------ | :--------------------------------------------------------- | :----------------------------------------------------------- |
+| **External scripts / Node.js needed?**                        | **None (0 scripts)**                                       | Optional single-file JS (`node companion/mihomo-bridge.mjs`) |
+| Live Clash / Mihomo split-tunnel following                    | Yes (`ws:///connections` + `/rules` + `/proxies`)          | Yes                                                          |
+| `DIRECT` domestic/LAN auto-bypass                             | Yes (built-in rules + live connection detection)           | Yes (100% exact local `ruleset/*.yaml` pre-matching)         |
+| Single-timezone regions (`HK/JP/SG/TW/KR/UK/DE/FR/NL…`)       | Automatic                                                  | Automatic                                                    |
+| City-named multi-timezone nodes (`LAX/NYC/SJC/Seattle…`)      | Automatic                                                  | Automatic                                                    |
+| Unnamed multi-timezone nodes (e.g. `US-Node-01` with no city) | Click **Set City** once in Settings UI (saved permanently) | Automatic real exit-IP city & timezone probing               |
 
 > **Why Companion Bridge is optional & transparent:** Everyday users can stay in **Standalone Mode** with zero scripts. Power users who want automated exit-IP probing and exact local ruleset pre-matching can audit [`companion/mihomo-bridge.mjs`](companion/mihomo-bridge.mjs) (a single zero-dependency plain JS file) and optionally run it manually (`node companion/mihomo-bridge.mjs`), via [`companion/start-bridge-windows.cmd`](companion/start-bridge-windows.cmd), or as a silent headless Windows logon task via [`companion/install-windows-autostart.ps1`](companion/install-windows-autostart.ps1). See [`companion/README.md`](companion/README.md).
 
@@ -78,7 +78,7 @@ GeoRoute reads your live split-tunnel routing decisions and keeps **every browse
 
 ## Full-Spectrum Consistency Features
 
-1. **Real-Time Clash / Mihomo Split-Tunnel Following & Auto-Standby** — Supports `rule`, `global`, and `direct` modes; instantly re-aligns affected tabs when you switch proxy nodes. If you close or restart Clash Verge / Mihomo, GeoRoute automatically pauses into calm **Auto-Standby** (real local signals preserved, zero errors) and resumes automatically the moment your proxy comes back online.
+1. **Real-Time Clash / Mihomo Split-Tunnel Following (including `Smart` / LightGBM & `LoadBalance`) & Auto-Standby** — Supports `rule`, `global`, and `direct` modes as well as Mihomo `Smart` (`vernesong/mihomo` LightGBM auto-selection & manual `fixed` pins) and `LoadBalance` dynamic groups; tracks per-host live exit nodes via `ws:///connections`, predicts cold-start Smart exits with sibling-domain affinity, and expands Smart group candidates for automatic exit-IP probing. If you close or restart Clash Verge / Mihomo, GeoRoute automatically pauses into calm **Auto-Standby** (real local signals preserved, zero errors) and resumes automatically the moment your proxy comes back online.
 2. **Automatic `DIRECT` Bypass** — Sites routed to `DIRECT` keep your real local location, timezone, language, and (optionally) native WebRTC so local meetings and calls work smoothly.
 3. **Triple Engine-Level CDP Spoofing (Chromium)** — Uses `chrome.debugger` to set `Emulation.setTimezoneOverride`, `Emulation.setLocaleOverride`, and `Emulation.setGeolocationOverride` directly in Blink/V8 (covering URL/Module Workers and cross-site iframes), cleanly clearing all three overrides on `DIRECT` or disabled tabs.
 4. **SpeechSynthesis Voice Alignment** — Filters `speechSynthesis.getVoices()` to real native OS voices matching the active spoofed locale (no fake WebIDL objects, no conflicting native language packs).

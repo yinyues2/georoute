@@ -139,9 +139,12 @@ function resolveEffectiveDisplay(
         tabInsight.nodeGeo.locationName?.city ||
         tabInsight.nodeGeo.timezone.identifier;
       const group = tabInsight.route.proxyGroup || tabInsight.route.leafNode;
+      const dynTag = tabInsight.route.dynamicGroup
+        ? ` (${tabInsight.route.dynamicGroupType ?? "Smart"})`
+        : "";
       return {
         value: place,
-        sub: isZh ? `分流自动匹配 · ${group}` : `Split-Tunnel · ${group}`,
+        sub: isZh ? `分流自动匹配 · ${group}${dynTag}` : `Split-Tunnel · ${group}${dynTag}`,
         opens: allowOverrideOpen,
         suppressSetLocationButton: true,
       };

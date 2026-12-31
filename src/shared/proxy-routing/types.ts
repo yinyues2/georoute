@@ -96,8 +96,11 @@ export interface MihomoProxyInfo {
   name: string;
   type: string;
   now?: string;
+  /** Pinned member name when a Mihomo Smart group is manually fixed ("" when auto-selecting). */
+  fixed?: string;
   all?: string[];
   alive?: boolean;
+  hidden?: boolean;
 }
 
 /** One routing rule entry returned by Mihomo GET /rules. */
@@ -146,6 +149,8 @@ export interface ObservedHostRoute {
    * to the group's new leaf node without waiting for a stale connection to close.
    */
   groupLeafAtObservation: string;
+  /** Full Mihomo chains array (leaf -> intermediate groups -> top-level group), if observed. */
+  chains?: string[];
   updatedAt: number;
 }
 
@@ -156,6 +161,12 @@ export interface ResolvedProxyRoute {
   isReject: boolean;
   leafNode: string;
   proxyGroup: string;
+  /** Name of the unfixed dynamic group (Smart / LoadBalance) this route traverses, if any. */
+  dynamicGroup?: string;
+  /** Dynamic group type ("Smart" | "LoadBalance") when `dynamicGroup` is set. */
+  dynamicGroupType?: string;
+  /** True when `leafNode` is a pre-navigation prediction before a live connection is observed. */
+  isDynamicPrediction?: boolean;
   rule: string;
   rulePayload: string;
   source: "observed" | "rule" | "global" | "direct-mode" | "lan" | "standby";
@@ -184,6 +195,10 @@ export interface ActiveProxyGroupSummary {
   leafNode: string;
   isDirect: boolean;
   isReject: boolean;
+  /** True when the group currently resolves through an unfixed Smart/LoadBalance group. */
+  isDynamic?: boolean;
+  /** Candidate leaf nodes exposed when `isDynamic` is true. */
+  candidateLeaves?: string[];
   nodeGeo: NodeLocationEntry | null;
 }
 
@@ -208,14 +223,7 @@ export interface ProxyRoutingStatus {
 
 /** One consistency audit item for the active tab. */
 export interface ConsistencyAuditItem {
-  id:
-    | "routing"
-    | "exit_ip"
-    | "timezone"
-    | "locale"
-    | "engine_cdp"
-    | "speech_voices"
-    | "webrtc";
+  id: "routing" | "exit_ip" | "timezone" | "locale" | "engine_cdp" | "speech_voices" | "webrtc";
   status: "ok" | "warn" | "info";
   title: string;
   detail: string;
